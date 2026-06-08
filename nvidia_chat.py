@@ -614,8 +614,19 @@ def cmd_chat(args: argparse.Namespace) -> None:
     
     # 对话历史
     messages = []
-    
-    if args.system:
+
+    # --resume: 启动时从文件加载历史
+    if getattr(args, "resume", None):
+        try:
+            with open(args.resume, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                messages = loaded
+                print(f"{color(f'  [已从 {args.resume} 加载 {len(messages)} 条消息]', 'yellow')}\n")
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"{color(f'  [加载历史失败: {e}]', 'red')}\n")
+
+    if args.system and not any(m.get("role") == "system" for m in messages):
         messages.append({"role": "system", "content": args.system})
         print(f"{color('  [系统消息]', 'yellow')}  {args.system}\n")
     
@@ -646,13 +657,30 @@ def cmd_chat(args: argparse.Namespace) -> None:
             user_input = input(f"{color('❯', 'green')} ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\n")
+            # Ctrl-C / EOF 也走 save 逻辑
+            if getattr(args, "save", None):
+                try:
+                    with open(args.save, "w", encoding="utf-8") as f:
+                        json.dump(messages, f, ensure_ascii=False, indent=2)
+                    print(f"{color(f'  [对话已保存到 {args.save} ({len(messages)} 条消息)]', 'green')}\n")
+                except OSError as e:
+                    print(f"{color(f'  [保存失败: {e}]', 'red')}\n")
             break
-        
+
         if user_input.lower() in ["/quit", "/exit", "/q"]:
             print(f"{color('  再见!', 'cyan')}\n")
+            # --save: 退出时把历史写到文件
+            if getattr(args, "save", None):
+                try:
+                    with open(args.save, "w", encoding="utf-8") as f:
+                        json.dump(messages, f, ensure_ascii=False, indent=2)
+                    print(f"{color(f'  [对话已保存到 {args.save} ({len(messages)} 条消息)]', 'green')}\n")
+                except OSError as e:
+                    print(f"{color(f'  [保存失败: {e}]', 'red')}\n")
             break
-        
+
         if user_input.lower() == "/help":
+            TQ = chr(34) * 3  # 三个双引号,避免 f-string 解析问题
             print(f"""
 {color('  快捷命令:', 'bold')}
   {color('/quit, /exit, /q', 'cyan')} - 退出对话
@@ -661,8 +689,30 @@ def cmd_chat(args: argparse.Namespace) -> None:
   {color('/stream', 'cyan')}             - 切换流式/非流式
   {color('/thinking on/off', 'cyan')}    - 开启/关闭思考
   {color('/help', 'cyan')}              - 显示此帮助
+
+{color('  多行输入:', 'bold')}
+  以 {color(TQ, 'cyan')} 开头的行进入多行模式,直到下一个独立的 {color(TQ, 'cyan')} 才发送。
+  适合粘贴代码、长 prompt。
 """)
             continue
+
+        # 多行输入:""" 开头 → 读到下一个独立 """ 才发送
+        if user_input == '"""':
+            print(f"{color('  (多行模式,输入 ' + chr(34)*3 + ' 结束,Ctrl-C 取消)', 'yellow')}")
+            ml_lines: list[str] = []
+            try:
+                while True:
+                    line = input(f"{color('...', 'green')} ")
+                    if line.strip() == '"""':
+                        break
+                    ml_lines.append(line)
+            except (EOFError, KeyboardInterrupt):
+                print(f"\n{color('  (多行输入已取消)', 'yellow')}")
+                continue
+            user_input = "\n".join(ml_lines).strip()
+            if not user_input:
+                print(f"{color('  (空内容,未发送)', 'yellow')}")
+                continue
         
         if user_input.lower() == "/clear":
             messages = [] if not args.system else [{"role": "system", "content": args.system}]
@@ -837,6 +887,10 @@ def _add_chat_args(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--no-thinking", action="store_true",
                    help="禁用思考过程(仅适用 qwen3 模型)")
     p.add_argument("--debug", action="store_true", help="显示调试信息")
+    p.add_argument("--save", metavar="FILE",
+                   help="退出时把对话历史保存到 JSON 文件")
+    p.add_argument("--resume", metavar="FILE",
+                   help="从 JSON 文件加载历史,继续之前的对话")
 
 
 # 注册表: 命令名 → (handler, arg-adder)。main() 启动时按表挂载。
