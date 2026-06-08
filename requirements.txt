@@ -1,0 +1,2 @@
+# NVIDIA API Chat Tool - 依赖
+# 无需额外依赖，使用 Python 标准库

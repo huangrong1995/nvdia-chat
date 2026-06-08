@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv/
+
+# Testing / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+tests/__pycache__/
+
+# Editors / IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Secrets / local config (NEVER commit API keys)
+.env
+.env.local
+.env.*.local
+secrets.yaml
+secrets.json
+
+# Tool output / cached data
+bench_history.json
+*.bench.json
+*.bench.csv
+*.bench.html
+nvidia_chat_cache/
+.cache/
+.pytest_cache/
+
+# OS / temp
+*.log
+*.tmp
+*.bak
