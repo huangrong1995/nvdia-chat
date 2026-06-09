@@ -339,3 +339,137 @@ class TestToolDefinitions:
                     assert required == {"path", "content"}
                 else:
                     assert required == {"path", "old_text", "new_text"}
+
+
+class TestRunToolLoop:
+    """run_tool_loop drives the multi-iteration function-calling cycle."""
+
+    def test_no_tool_calls_returns_text_immediately(self, tmp_path, monkeypatch):
+        from tools import run_tool_loop
+
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            return {
+                "response": {
+                    "choices": [{"message": {"content": "the answer", "role": "assistant"}}]
+                },
+                "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1,
+            }
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        messages = [{"role": "user", "content": "q"}]
+        new_messages, final = run_tool_loop(
+            _API(), model="m", messages=messages, max_iters=5, root=tmp_path,
+        )
+        assert final == "the answer"
+        # Original messages preserved, no extras
+        assert new_messages == messages
+
+    def test_executes_tool_call_and_appends_result(self, tmp_path, monkeypatch):
+        from tools import run_tool_loop
+
+        (tmp_path / "a.txt").write_text("file content")
+        responses = [
+            # iter 0: assistant calls read_file
+            {"response": {"choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c1", "type": "function",
+                                "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'}}],
+            }}]}, "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1},
+            # iter 1: final answer
+            {"response": {"choices": [{"message": {"content": "done", "role": "assistant"}}]},
+             "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1},
+        ]
+        responses_iter = iter(responses)
+
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            return next(responses_iter)
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        messages = [{"role": "user", "content": "read a.txt"}]
+        new_messages, final = run_tool_loop(
+            _API(), model="m", messages=list(messages), max_iters=5, root=tmp_path,
+        )
+        assert final == "done"
+        # Verify message sequence: user, assistant(tool_call), tool(result)
+        assert new_messages[0] == messages[0]
+        assert new_messages[1]["role"] == "assistant"
+        assert new_messages[1]["tool_calls"][0]["function"]["name"] == "read_file"
+        assert new_messages[2]["role"] == "tool"
+        assert new_messages[2]["tool_call_id"] == "c1"
+        assert new_messages[2]["content"] == "file content"
+
+    def test_max_iters_triggers_summary_request(self, tmp_path):
+        from tools import run_tool_loop
+
+        # Always return a tool_call, never a final answer
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            return {
+                "response": {"choices": [{"message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function",
+                                    "function": {"name": "list_dir", "arguments": '{}'}}],
+                }}]},
+                "http_code": 200, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+            }
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        messages = [{"role": "user", "content": "loop"}]
+        new_messages, final = run_tool_loop(
+            _API(), model="m", messages=list(messages), max_iters=3, root=tmp_path,
+        )
+        # After 3 iters we should have appended a user-role summary nudge
+        roles = [m["role"] for m in new_messages]
+        assert roles[-1] == "user"
+        assert "工具调用次数已达上限" in new_messages[-1]["content"]
+        # Final is empty string (api.chat never returns a non-tool response in this mock)
+        assert final == ""
+
+    def test_multiple_tool_calls_in_one_response_executed_sequentially(self, tmp_path):
+        from tools import run_tool_loop
+
+        (tmp_path / "x.txt").write_text("X")
+        (tmp_path / "y.txt").write_text("Y")
+
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            if not any(m.get("tool_calls") for m in messages):
+                # First call: 2 tool calls
+                return {
+                    "response": {"choices": [{"message": {
+                        "role": "assistant", "content": None,
+                        "tool_calls": [
+                            {"id": "c1", "type": "function",
+                             "function": {"name": "read_file", "arguments": '{"path":"x.txt"}'}},
+                            {"id": "c2", "type": "function",
+                             "function": {"name": "read_file", "arguments": '{"path":"y.txt"}'}},
+                        ],
+                    }}]},
+                    "http_code": 200, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+                }
+            # Subsequent: final answer
+            return {
+                "response": {"choices": [{"message": {"content": "got both", "role": "assistant"}}]},
+                "http_code": 200, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+            }
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        messages = [{"role": "user", "content": "read both"}]
+        new_messages, final = run_tool_loop(
+            _API(), model="m", messages=list(messages), max_iters=5, root=tmp_path,
+        )
+        # 1 user + 1 assistant(tool_calls×2) + 2 tool results = 4 messages before final
+        # Actually 5 because the final assistant turn gets a separate chat call
+        # but we don't append it (loop returns). So: 1 + 1 + 2 = 4.
+        assert len(new_messages) == 4
+        assert new_messages[1]["role"] == "assistant"
+        assert len(new_messages[1]["tool_calls"]) == 2
+        assert new_messages[2]["tool_call_id"] == "c1"
+        assert new_messages[3]["tool_call_id"] == "c2"
+        assert final == "got both"

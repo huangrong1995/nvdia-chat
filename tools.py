@@ -345,3 +345,83 @@ class ToolExecutor:
 
 def make_executor(root: Path) -> ToolExecutor:
     return ToolExecutor(root)
+
+
+def _normalize_tool_call(tc: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the canonical OpenAI shape for a tool_call dict."""
+    return {
+        "id": tc["id"],
+        "type": "function",
+        "function": {
+            "name": tc["function"]["name"],
+            "arguments": tc["function"]["arguments"],
+        },
+    }
+
+
+def run_tool_loop(
+    api: Any,
+    model: str,
+    messages: List[Dict[str, Any]],
+    *,
+    max_iters: int = 5,
+    root: Optional[Path] = None,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Drive the function-calling loop until the LLM gives a final answer.
+
+    Returns (updated_messages, final_assistant_text). Never raises — all
+    errors are caught and reported either inline (to the chat UI) or
+    by terminating the loop with a descriptive string.
+    """
+    if root is None:
+        root = Path.cwd()
+    executor = ToolExecutor(root)
+
+    for _ in range(max_iters):
+        wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+        body = wrapped.get("response") or {}
+        choices = body.get("choices") or []
+        if not choices or "message" not in choices[0]:
+            return messages, f"(API 错误,工具循环终止:HTTP {wrapped.get('http_code', '?')})"
+
+        assistant_msg = choices[0]["message"]
+        tool_calls = assistant_msg.get("tool_calls") or []
+
+        # No tool calls → final answer, return without appending
+        if not tool_calls:
+            return messages, assistant_msg.get("content") or ""
+
+        # Record the assistant's tool-call message
+        messages.append({
+            "role": "assistant",
+            "content": assistant_msg.get("content"),
+            "tool_calls": [_normalize_tool_call(tc) for tc in tool_calls],
+        })
+
+        # Execute each tool call sequentially, append results
+        for tc in tool_calls:
+            name = tc["function"]["name"]
+            try:
+                args = json.loads(tc["function"]["arguments"])
+            except (json.JSONDecodeError, TypeError) as e:
+                result = f"Error: 无法解析参数 JSON: {e}"
+            else:
+                print(f"\n{'-' * 30} 🔧 {name} {'-' * 30}", flush=True)
+                result = executor.execute(name, args)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "content": result,
+            })
+
+    # max_iters exhausted: nudge the LLM to summarize
+    messages.append({
+        "role": "user",
+        "content": "(系统提示:工具调用次数已达上限。请基于已读到的内容直接给出最终答案,不再调用工具。)",
+    })
+    wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+    body = wrapped.get("response") or {}
+    choices = body.get("choices") or []
+    if choices and "message" in choices[0]:
+        return messages, choices[0]["message"].get("content") or ""
+    return messages, "(达到工具调用上限,且总结请求失败)"
