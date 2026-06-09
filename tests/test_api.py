@@ -260,3 +260,53 @@ class TestChatStreamTimeout:
                     {"model": "m", "messages": [], "max_tokens": 10, "temperature": 0.7},
                     timeout=1,
                 ))
+
+
+# --- chat tools passthrough ---------------------------------------------------
+
+class TestChatToolsPassthrough:
+    """The `tools` field should be sent through to the JSON payload when provided."""
+
+    def test_tools_field_appears_in_payload(self, monkeypatch):
+        import json
+        from api import NVIDIAAPI
+
+        captured = {}
+
+        def fake_run_curl(self, cmd, timeout=120):
+            # cmd is the curl command; payload is the last -d arg
+            payload_arg = cmd[cmd.index("-d") + 1]
+            captured["payload"] = json.loads(payload_arg)
+            return '{\n"id": "x", "choices": [{"message": {"content": "ok"}}]}', "", 0
+
+        # Patch _run_curl on the instance
+        from api import NVIDIAAPI as N
+        monkeypatch.setattr(N, "_run_curl", fake_run_curl)
+
+        api = N(api_key="test")
+        tools_def = [{"type": "function", "function": {"name": "read_file", "description": "x", "parameters": {}}}]
+        result = api.chat(
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=tools_def,
+        )
+        assert "tools" in captured["payload"]
+        assert captured["payload"]["tools"] == tools_def
+
+    def test_omits_tools_field_when_not_provided(self, monkeypatch):
+        import json
+        from api import NVIDIAAPI
+
+        captured = {}
+
+        def fake_run_curl(self, cmd, timeout=120):
+            payload_arg = cmd[cmd.index("-d") + 1]
+            captured["payload"] = json.loads(payload_arg)
+            return '{\n"id": "x", "choices": [{"message": {"content": "ok"}}]}', "", 0
+
+        from api import NVIDIAAPI as N
+        monkeypatch.setattr(N, "_run_curl", fake_run_curl)
+
+        api = N(api_key="test")
+        api.chat(model="m", messages=[{"role": "user", "content": "hi"}])
+        assert "tools" not in captured["payload"]

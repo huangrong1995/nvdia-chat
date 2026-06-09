@@ -176,6 +176,7 @@ class NVIDIAAPI:
         stream: bool = False,
         timeout: int = 120,
         thinking: bool = True,
+        tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """发送对话请求"""
         payload = {
@@ -184,6 +185,9 @@ class NVIDIAAPI:
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
+
+        if tools is not None:
+            payload["tools"] = tools
         
         # Qwen3 thinking 模型支持禁用思考过程
         if not thinking and ("qwen3" in model.lower() or "qwen" in model.lower()):
