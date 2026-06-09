@@ -187,3 +187,46 @@ class TestGrepFiles:
         long_pattern = "a" * 300
         result = ex.execute("grep_files", {"pattern": long_pattern})
         assert "过长" in result
+
+
+class TestWriteFile:
+    def test_writes_new_file_on_y(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "")
+        ex = make_executor(tmp_path)
+        result = ex.execute("write_file", {"path": "new.txt", "content": "hello\n"})
+        assert "已写入" in result
+        assert (tmp_path / "new.txt").read_text() == "hello\n"
+
+    def test_cancels_on_n(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        ex = make_executor(tmp_path)
+        result = ex.execute("write_file", {"path": "new.txt", "content": "x"})
+        assert "拒绝" in result
+        assert not (tmp_path / "new.txt").exists()
+
+    def test_overwrite_notice(self, tmp_path, monkeypatch):
+        (tmp_path / "old.txt").write_text("old")
+        answers = iter([""])  # default y
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        ex = make_executor(tmp_path)
+        result = ex.execute("write_file", {"path": "old.txt", "content": "new"})
+        assert (tmp_path / "old.txt").read_text() == "new"
+        # Notice is in the prompt, not the result — just verify write succeeded
+
+    def test_keyboard_interrupt_treated_as_denial(self, tmp_path, monkeypatch):
+        def _raise(_):
+            raise KeyboardInterrupt
+        monkeypatch.setattr("builtins.input", _raise)
+        ex = make_executor(tmp_path)
+        result = ex.execute("write_file", {"path": "x.txt", "content": "y"})
+        assert "拒绝" in result
+        assert not (tmp_path / "x.txt").exists()
+
+    def test_long_content_truncated_in_preview(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        long = "\n".join(f"line {i}" for i in range(100))
+        ex = make_executor(tmp_path)
+        ex.execute("write_file", {"path": "long.txt", "content": long})
+        captured = capsys.readouterr().out
+        assert "共 100 行" in captured
+        assert "...(前 30 行" in captured

@@ -143,6 +143,52 @@ _TOOL_DISPATCH: Dict[str, Callable[[Dict[str, Any], Path], str]] = {
 }
 
 
+def _confirm(prompt: str, default: bool = True) -> bool:
+    """Show prompt; return True on Enter/y/Y, False on n/N/Ctrl-C."""
+    suffix = "Y/n" if default else "y/N"
+    try:
+        answer = input(f"  {prompt} [{suffix}]: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print()  # newline after ^C
+        return False
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def _format_preview(content: str, max_lines: int = 30) -> str:
+    """Show first max_lines lines of content, with truncation notice."""
+    lines = content.splitlines()
+    if len(lines) <= max_lines:
+        return "\n".join(f"  {i+1:>4}  {l}" for i, l in enumerate(lines))
+    shown = "\n".join(f"  {i+1:>4}  {l}" for i, l in enumerate(lines[:max_lines]))
+    return f"{shown}\n  ...(前 {max_lines} 行,共 {len(lines)} 行)"
+
+
+def _write_file(args: Dict[str, Any], root: Path) -> str:
+    path = _resolve_path(args["path"], root)
+    content = args["content"]
+    existed = path.exists()
+
+    # Preview
+    print(f"\n{'-' * 30} 工具调用: write_file {'-' * 30}")
+    if existed:
+        print(f"文件: {args['path']} (将覆盖现有文件, {len(path.read_text(encoding='utf-8', errors='replace').splitlines())} 行)")
+    else:
+        print(f"文件: {args['path']} (新建, {len(content.splitlines())} 行)")
+    print(_format_preview(content))
+
+    if not _confirm("确认写入", default=True):
+        return "用户拒绝写入。修改未应用。"
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return f"已写入 {args['path']} ({len(content.splitlines())} 行)"
+
+
+_TOOL_DISPATCH["write_file"] = _write_file
+
+
 class _StubExecutor:
     """Minimal executor for Task 2 tests. Replaced in Task 5."""
     def __init__(self, root: Path):
