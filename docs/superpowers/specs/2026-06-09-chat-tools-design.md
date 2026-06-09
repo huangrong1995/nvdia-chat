@@ -18,6 +18,35 @@ This was already on the project roadmap as `chat --tools — 工具调用(functi
 3. Keep the implementation cleanly layered: transport (api.py) / execution (tools.py) / UI (nvidia_chat.py).
 4. Be safe: sandbox all file access to a single root, require user confirmation for every write, cap tool calls per turn to prevent runaway cost/loops.
 
+## Example Session
+
+```
+$ cd ~/projects/nvidia_chat
+$ python nvidia_chat.py chat --tools
+❯ 我这个项目里 cmd_chat 是怎么走工具循环的?
+
+───────────────────────────── 🔧 read_file nvidia_chat.py ─────────────────────────────
+🔧 read_file nvidia_chat.py  ✓ (957 行)
+
+🤖 AI  在 nvidia_chat.py 第 599 行的 cmd_chat 函数里,顶部会判断 args.tools:
+  - 如果启用,调用 tools.py 的 run_tool_loop(...)
+  - 否则走原来的非流式/流式 chat 路径
+
+❯ 把 README 里的 chat 部分加一段 --tools 的说明
+
+───────────────────────────── 工具调用: edit_file ─────────────────────────────
+文件: README.md
+--- README.md (before)
++++ README.md (after)
+@@ -100,6 +100,12 @@
+ ...
+
+确认写入? [Y/n/c=查看完整内容]: █   ← 用户直接回车
+✓ 已写入 README.md (12 行变更)
+
+🤖 AI  已经更新 README 的 chat 章节,新增了 --tools 用法说明。
+```
+
 ## Non-Goals (YAGNI)
 
 - **No `run_command` / shell execution.** Out of scope for v1; the user explicitly rejected it. Easy to add later behind the same sandbox if needed.
@@ -179,6 +208,8 @@ For files > 50 lines, show the first 30 lines + a "...(共 N 行,输入 c 查看
 
 ## Function-Calling Loop
 
+Note: `api.chat()` returns a wrapper `{"response": <body>, "http_code", "elapsed", "time_ttfb"}`; the OpenAI-format body lives at `["response"]`. The pseudocode below uses the already-unwrapped body for clarity — actual code unwraps once at the top of each call.
+
 ```
 run_tool_loop(api, model, messages, *, max_iters=5, root=Path.cwd()) -> tuple[list, str]:
     """
@@ -189,11 +220,13 @@ run_tool_loop(api, model, messages, *, max_iters=5, root=Path.cwd()) -> tuple[li
     summary_requested = False
 
     for iter_idx in range(max_iters):
-        response = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
-        if not (response.get("choices") and "message" in response["choices"][0]):
-            return messages, "(API 错误,工具循环终止)"
+        wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+        body = wrapped.get("response", {})
 
-        assistant_msg = response["choices"][0]["message"]
+        if not (body.get("choices") and "message" in body["choices"][0]):
+            return messages, f"(API 错误,工具循环终止:{wrapped.get('http_code', '?')})"
+
+        assistant_msg = body["choices"][0]["message"]
         tool_calls = assistant_msg.get("tool_calls") or []
 
         # No tool calls → final answer
@@ -219,9 +252,10 @@ run_tool_loop(api, model, messages, *, max_iters=5, root=Path.cwd()) -> tuple[li
         "role": "user",
         "content": "(系统提示:工具调用次数已达上限。请基于已读到的内容直接给出最终答案,不再调用工具。)",
     })
-    response = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
-    if response.get("choices"):
-        return messages, response["choices"][0]["message"].get("content") or ""
+    wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+    body = wrapped.get("response", {})
+    if body.get("choices"):
+        return messages, body["choices"][0]["message"].get("content") or ""
     return messages, "(达到工具调用上限,且总结请求失败)"
 ```
 
@@ -229,9 +263,11 @@ run_tool_loop(api, model, messages, *, max_iters=5, root=Path.cwd()) -> tuple[li
 
 - **Multiple `tool_calls` in one response are executed sequentially**, not in parallel. Each gets its own `role: "tool"` message appended in the same iteration.
 - **`tool_calls` are normalized** to the canonical OpenAI shape (id, type="function", function.name/arguments) before appending, so resumes from `--save` round-trip cleanly.
+- **If the LLM returns both `content` and `tool_calls` in the same response** (e.g. "Let me check that file…" + a tool call), the content is **discarded** — the assistant message in `messages` keeps `content=null` and only carries `tool_calls`. Rationale: the LLM's text was a transitional utterance, and mixing it with the tool result would confuse the next round. The user still sees the discarded text in the chat UI as a dim inline echo.
 - **`/save` and `/resume` work transparently** — the entire message dicts (including `tool_calls` and `tool_call_id`) are JSON-serializable. No special handling needed.
 - **No streaming.** The `api.chat()` call inside the loop is always non-streaming. `args.stream` is ignored while in tool mode (set to `False` at the start of `run_tool_loop`).
-- **Iteration cap is 5, then summarize** (per user's choice during brainstorming). The summary request appends a user-role system nudge — it's a regular message, not a magic prompt.
+- **Iteration cap is 5, then summarize** (per user's choice during brainstorming). The summary request appends a `role: "user"` nudge because `role: "system"` is filtered to a single first message by some OpenAI-compatible APIs (including NVIDIA's). A user-role nudge is universally accepted.
+- **API errors (4xx/5xx) exit the loop immediately.** The error message is printed to the chat UI in red; the failed assistant turn is **not** appended to `messages` (avoids poisoning the next round). `run_tool_loop` returns `(messages, "(API 错误: <msg>)")` and the chat loop displays that string.
 
 ## Error Handling
 
@@ -296,7 +332,7 @@ run_tool_loop(api, model, messages, *, max_iters=5, root=Path.cwd()) -> tuple[li
 
 - File tests: use `tmp_path` pytest fixture.
 - Confirm prompt: monkey-patch `builtins.input` with a list of canned answers.
-- Loop tests: monkey-patch `api.chat` to return pre-canned response dicts.
+- Loop tests: monkey-patch `api.chat` to return the **full wrapper** shape `{"response": {"choices": [...]}, "http_code": 200, ...}` — i.e. what real `api.chat()` would return. Don't return the bare OpenAI body; the loop reads from the wrapper.
 - **All tests are offline.** No network. No `NVIDIA_API_KEY` required. CI matrix (3.10/3.11/3.12) continues to pass without secrets.
 
 ### CI impact
