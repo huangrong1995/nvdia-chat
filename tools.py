@@ -134,15 +134,6 @@ def _grep_files(args: Dict[str, Any], root: Path) -> str:
     return "\n".join(out + skipped)
 
 
-# Stub dispatch — Task 5 will replace this with the full ToolExecutor.
-_TOOL_DISPATCH: Dict[str, Callable[[Dict[str, Any], Path], str]] = {
-    "read_file": _read_file,
-    "list_dir": _list_dir,
-    "search_files": _search_files,
-    "grep_files": _grep_files,
-}
-
-
 def _confirm(prompt: str, default: bool = True) -> bool:
     """Show prompt; return True on Enter/y/Y, False on n/N/Ctrl-C."""
     suffix = "Y/n" if default else "y/N"
@@ -186,9 +177,6 @@ def _write_file(args: Dict[str, Any], root: Path) -> str:
     return f"已写入 {args['path']} ({len(content.splitlines())} 行)"
 
 
-_TOOL_DISPATCH["write_file"] = _write_file
-
-
 def _edit_file(args: Dict[str, Any], root: Path) -> str:
     path = _resolve_path(args["path"], root)
     old_text = args["old_text"]
@@ -229,24 +217,38 @@ def _edit_file(args: Dict[str, Any], root: Path) -> str:
     return f"已写入 {args['path']} ({sign}{delta} 行变更)"
 
 
-_TOOL_DISPATCH["edit_file"] = _edit_file
+class ToolExecutor:
+    """Dispatches tool calls to per-tool functions inside the sandbox."""
 
-
-class _StubExecutor:
-    """Minimal executor for Task 2 tests. Replaced in Task 5."""
     def __init__(self, root: Path):
         self.root = root
+        self._dispatch: Dict[str, Callable[[Dict[str, Any], Path], str]] = {
+            "read_file": _read_file,
+            "list_dir": _list_dir,
+            "search_files": _search_files,
+            "grep_files": _grep_files,
+            "write_file": _write_file,
+            "edit_file": _edit_file,
+        }
 
     def execute(self, name: str, args: Dict[str, Any]) -> str:
-        if name not in _TOOL_DISPATCH:
+        """Execute a tool call. Always returns a string; never raises.
+
+        Errors (unknown tool, missing args, sandbox violation, exception
+        inside the tool) are converted to 'Error: ...' strings so the
+        LLM can self-correct on the next round.
+        """
+        if name not in self._dispatch:
             return f"Error: 未知工具 '{name}'"
         try:
-            return _TOOL_DISPATCH[name](args, self.root)
+            return self._dispatch[name](args, self.root)
         except PathOutsideRoot as e:
             return f"Error: {e}"
+        except KeyError as e:
+            return f"Error: 缺少必需参数 '{e.args[0]}'"
         except Exception as e:
             return f"Error: {type(e).__name__}: {e}"
 
 
-def make_executor(root: Path) -> _StubExecutor:
-    return _StubExecutor(root)
+def make_executor(root: Path) -> ToolExecutor:
+    return ToolExecutor(root)

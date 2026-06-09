@@ -286,3 +286,28 @@ class TestEditFile:
         })
         assert "拒绝" in result
         assert (tmp_path / "a.py").read_text() == "foo\n"
+
+
+class TestToolExecutor:
+    def test_unknown_tool_returns_error(self, tmp_path):
+        ex = make_executor(tmp_path)
+        result = ex.execute("nonexistent_tool", {})
+        assert "未知工具" in result
+
+    def test_exception_in_tool_returns_error_string(self, tmp_path):
+        # list_dir with a path that resolves but is a file → handled inside
+        (tmp_path / "f").write_text("x")
+        ex = make_executor(tmp_path)
+        result = ex.execute("list_dir", {"path": "f"})
+        assert result.startswith("Error:")
+
+    def test_path_outside_root_returns_error_string(self, tmp_path):
+        ex = make_executor(tmp_path)
+        result = ex.execute("read_file", {"path": "../etc/passwd"})
+        assert "项目根之外" in result
+
+    def test_missing_required_arg_returns_error(self, tmp_path):
+        ex = make_executor(tmp_path)
+        result = ex.execute("read_file", {})  # no 'path'
+        assert result.startswith("Error:")
+        assert "path" in result or "缺少" in result
