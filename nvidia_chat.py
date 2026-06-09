@@ -891,6 +891,8 @@ def _add_chat_args(subparsers: argparse._SubParsersAction) -> None:
                    help="退出时把对话历史保存到 JSON 文件")
     p.add_argument("--resume", metavar="FILE",
                    help="从 JSON 文件加载历史,继续之前的对话")
+    p.add_argument("--tools", action="store_true",
+                   help="启用工具调用(function calling):LLM 可读写当前目录下的文件(写需 y/n 确认)")
 
 
 # 注册表: 命令名 → (handler, arg-adder)。main() 启动时按表挂载。
