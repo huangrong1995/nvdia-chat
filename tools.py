@@ -62,25 +62,32 @@ def _list_dir(args: Dict[str, Any], root: Path) -> str:
 def _search_files(args: Dict[str, Any], root: Path) -> str:
     base = _resolve_path(args.get("path", "."), root)
     pattern = args["pattern"]
-    # If pattern is relative, make it absolute from base
-    full_pattern = str(base / pattern)
-    matches = sorted(base.glob(pattern) if not pattern.startswith("**")
-                     else [p for p in base.glob(pattern)])
-    # The above two-branch glob logic is needed because base.glob("**/*.py")
-    # works fine but base.glob("./**/*.py") doesn't in all Python versions.
+    try:
+        matches = sorted(base.glob(pattern))
+    except (ValueError, OSError) as e:
+        return f"Error: 无效 glob 模式: {e}"
+    # Defense in depth: filter to ensure all matches are within the original
+    # sandbox root. The `path` arg is already sandboxed, but the `pattern`
+    # can include `..` to escape `base`; this catches that. We resolve()
+    # each match first because `is_relative_to` does string-prefix matching
+    # and would accept `sub/../outside` as inside `sub` without resolution.
+    root_resolved = root.resolve()
+    matches = [m for m in matches if m.resolve().is_relative_to(root_resolved)]
     if not matches:
         return "无匹配"
     return "\n".join(str(m.relative_to(root)) for m in matches)
 
 
-_GREP_PER_FILE_LIMIT = 20
 _GREP_GLOBAL_LIMIT = 100
 _GREP_FILE_SIZE_LIMIT = 1_000_000  # 1 MB
+_GREP_PATTERN_MAX_LEN = 256
 
 
 def _grep_files(args: Dict[str, Any], root: Path) -> str:
     base = _resolve_path(args.get("path", "."), root)
     pattern_str = args["pattern"]
+    if len(pattern_str) > _GREP_PATTERN_MAX_LEN:
+        return f"Error: 正则表达式过长(>{_GREP_PATTERN_MAX_LEN} 字符),可能引发性能问题"
     glob_filter = args.get("glob")
     try:
         regex = re.compile(pattern_str)
@@ -92,6 +99,13 @@ def _grep_files(args: Dict[str, Any], root: Path) -> str:
     truncated = False
 
     candidates = list(base.rglob(glob_filter)) if glob_filter else [p for p in base.rglob("*") if p.is_file()]
+    # Defense in depth: the `path` arg is sandboxed, but `glob` (and
+    # recursively-traversed paths) can include `..` to escape. Filter
+    # candidates to those within the original sandbox root. resolve()
+    # first because is_relative_to() does string-prefix matching and
+    # would accept `sub/../outside` as inside `sub` without resolution.
+    root_resolved = root.resolve()
+    candidates = [f for f in candidates if f.resolve().is_relative_to(root_resolved)]
     for f in candidates:
         if len(out) >= _GREP_GLOBAL_LIMIT:
             truncated = True

@@ -123,6 +123,19 @@ class TestSearchFiles:
         assert "a.py" in result
         assert "b.py" not in result
 
+    def test_pattern_with_dotdot_does_not_escape_sandbox(self, tmp_path):
+        # The LLM might construct a pattern with `..` to escape the root.
+        # The post-filter must catch this.
+        sibling = tmp_path.parent / "outside.txt"
+        sibling.write_text("should not be reachable")
+        try:
+            ex = make_executor(tmp_path)
+            result = ex.execute("search_files", {"pattern": "../*.txt"})
+            assert "outside.txt" not in result
+            assert result == "无匹配" or "outside.txt" not in result
+        finally:
+            sibling.unlink()
+
 
 class TestGrepFiles:
     def test_simple_regex_match(self, tmp_path):
@@ -156,3 +169,21 @@ class TestGrepFiles:
         ex = make_executor(tmp_path)
         result = ex.execute("grep_files", {"pattern": "foo"})
         assert "过大" in result or result == "无匹配"
+
+    def test_glob_with_dotdot_does_not_escape_sandbox(self, tmp_path):
+        # The LLM might construct a glob with `..` to escape the root.
+        # The post-filter on candidates must catch this.
+        sibling = tmp_path.parent / "outside.txt"
+        sibling.write_text("foo")
+        try:
+            ex = make_executor(tmp_path)
+            result = ex.execute("grep_files", {"pattern": "foo", "glob": "../*.txt"})
+            assert "outside.txt" not in result
+        finally:
+            sibling.unlink()
+
+    def test_oversized_regex_rejected(self, tmp_path):
+        ex = make_executor(tmp_path)
+        long_pattern = "a" * 300
+        result = ex.execute("grep_files", {"pattern": long_pattern})
+        assert "过长" in result
