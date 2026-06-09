@@ -150,8 +150,9 @@ class TestGrepFiles:
         assert len(match_lines) == 100
 
     def test_skips_files_over_1mb(self, tmp_path):
+        # "foo bar baz\n" is 12 bytes; 200_000 reps = 2.4 MB → exceeds the 1MB skip threshold
         big = tmp_path / "big.txt"
-        big.write_text("foo\n" * 200_000)  # ~1.2 MB
+        big.write_text("foo bar baz\n" * 200_000)
         ex = make_executor(tmp_path)
         result = ex.execute("grep_files", {"pattern": "foo"})
         assert "过大" in result or result == "无匹配"
