@@ -751,7 +751,26 @@ def cmd_chat(args: argparse.Namespace) -> None:
         
         # 重置思考跳过状态
         reset_thinking_skipper()
-        
+
+        # 工具模式:走 run_tool_loop,完全绕过原流式/非流式分支
+        if args.tools:
+            from tools import run_tool_loop
+            from pathlib import Path as _Path
+            if args.stream:
+                print(f"{color('  [--tools 模式下使用非流式响应]', 'yellow')}\n")
+            updated, final_text = run_tool_loop(
+                api, model, messages, max_iters=5, root=_Path.cwd(),
+            )
+            messages = updated
+            print()  # newline
+            lines = final_text.splitlines()
+            for line in lines:
+                print(f"  {line}")
+            print()
+            print_separator()
+            print()
+            continue
+
         # 准备AI响应
         print(f"{color('🤖', 'cyan')} AI", end=" ", flush=True)
         

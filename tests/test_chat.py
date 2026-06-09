@@ -62,7 +62,7 @@ def _args(**kwargs):
     defaults = {
         "api_key": "x", "model": "m", "stream": False, "system": None,
         "max_tokens": 100, "temperature": 0.7, "no_thinking": False, "debug": False,
-        "save": None, "resume": None,
+        "save": None, "resume": None, "tools": False,
     }
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
@@ -188,3 +188,88 @@ class TestChatMultiline:
         out = capsys.readouterr().out
         assert "空内容" in out
         assert len(api.chat_calls) == 0
+
+
+class TestChatToolsMode:
+    """cmd_chat with --tools routes through run_tool_loop."""
+
+    def test_tools_mode_routes_to_loop(self, tmp_path, monkeypatch, capsys):
+        # Prepare a sandbox file
+        (tmp_path / "data.txt").write_text("hello world")
+
+        # Mock the API to return a final text answer immediately
+        def fake_chat(self, *, model, messages, tools=None, **kwargs):
+            return {
+                "response": {"choices": [{"message": {
+                    "content": "I see data.txt contains 'hello world'",
+                    "role": "assistant",
+                }}]},
+                "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1,
+            }
+
+        from nvidia_chat import cmd_chat
+        import argparse
+
+        args = argparse.Namespace(
+            model="m",
+            stream=False,
+            system=None,
+            max_tokens=1024,
+            temperature=0.7,
+            no_thinking=False,
+            debug=False,
+            save=None,
+            resume=None,
+            tools=True,                  # <-- the new flag
+            api_key="test",
+        )
+
+        # Patch the api.chat and the input loop to one round + quit
+        from nvidia_chat import NVIDIAAPI
+        monkeypatch.setattr(NVIDIAAPI, "chat", fake_chat)
+        # The chat loop reads from stdin; supply one message + quit
+        import builtins
+        inputs = iter(["what's in data.txt?", "/quit"])
+        monkeypatch.setattr(builtins, "input", lambda _: next(inputs))
+
+        # Patch Path.cwd() to be our tmp_path so the sandbox is the test dir
+        monkeypatch.setattr("pathlib.Path.cwd", classmethod(lambda cls: tmp_path))
+
+        cmd_chat(args)
+        captured = capsys.readouterr().out
+        # The answer should appear in the chat UI
+        assert "hello world" in captured
+
+    def test_no_tools_flag_uses_normal_path(self, tmp_path, monkeypatch, capsys):
+        """Without --tools, cmd_chat must use api.chat() directly (not run_tool_loop)."""
+
+        def fake_chat(self, *, model, messages, **kwargs):
+            # If `tools` is in kwargs, this is the tool path — fail the test
+            assert "tools" not in kwargs, "tools kwarg should not be passed when --tools is off"
+            return {
+                "response": {"choices": [{"message": {
+                    "content": "normal answer", "role": "assistant",
+                }}]},
+                "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1,
+            }
+
+        from nvidia_chat import cmd_chat
+        import argparse
+        from nvidia_chat import NVIDIAAPI
+        monkeypatch.setattr(NVIDIAAPI, "chat", fake_chat)
+
+        args = argparse.Namespace(
+            model="m", stream=False, system=None,
+            max_tokens=1024, temperature=0.7, no_thinking=False,
+            debug=False, save=None, resume=None,
+            tools=False,                 # <-- the new flag, off
+            api_key="test",
+        )
+
+        import builtins
+        inputs = iter(["hi", "/quit"])
+        monkeypatch.setattr(builtins, "input", lambda _: next(inputs))
+
+        cmd_chat(args)
+        captured = capsys.readouterr().out
+        assert "normal answer" in captured
