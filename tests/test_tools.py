@@ -48,3 +48,110 @@ class TestResolvePath:
     def test_root_itself_resolves_to_root(self, tmp_path):
         result = _resolve_path(".", tmp_path)
         assert result == tmp_path.resolve()
+
+
+class TestReadFile:
+    def test_reads_full_file(self, tmp_path):
+        (tmp_path / "a.txt").write_text("hello\nworld\n", encoding="utf-8")
+        ex = make_executor(tmp_path)
+        assert ex.execute("read_file", {"path": "a.txt"}) == "hello\nworld\n"
+
+    def test_missing_file_error(self, tmp_path):
+        ex = make_executor(tmp_path)
+        result = ex.execute("read_file", {"path": "missing.txt"})
+        assert result.startswith("Error:")
+        assert "不存在" in result
+
+    def test_truncates_at_200_lines(self, tmp_path):
+        content = "\n".join(f"line {i}" for i in range(300))
+        (tmp_path / "big.txt").write_text(content, encoding="utf-8")
+        ex = make_executor(tmp_path)
+        result = ex.execute("read_file", {"path": "big.txt"})
+        assert result.startswith("line 0")
+        assert "共 300 行" in result
+        assert result.count("\n") < 250  # truncated
+
+    def test_binary_file_rejected(self, tmp_path):
+        (tmp_path / "bin.dat").write_bytes(b"\x00\x01\x02\xff")
+        ex = make_executor(tmp_path)
+        result = ex.execute("read_file", {"path": "bin.dat"})
+        assert "二进制" in result
+
+
+class TestListDir:
+    def test_lists_files_and_dirs(self, tmp_path):
+        (tmp_path / "a.py").write_text("")
+        (tmp_path / "b").mkdir()
+        ex = make_executor(tmp_path)
+        result = ex.execute("list_dir", {"path": "."})
+        assert "a.py" in result
+        assert "b/" in result
+
+    def test_empty_dir(self, tmp_path):
+        ex = make_executor(tmp_path)
+        assert ex.execute("list_dir", {"path": "."}) == "(空目录)"
+
+    def test_missing_dir_error(self, tmp_path):
+        ex = make_executor(tmp_path)
+        result = ex.execute("list_dir", {"path": "nope"})
+        assert result.startswith("Error:")
+
+
+class TestSearchFiles:
+    def test_glob_recursive(self, tmp_path):
+        (tmp_path / "a.py").write_text("")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "b.py").write_text("")
+        (tmp_path / "c.md").write_text("")
+        ex = make_executor(tmp_path)
+        result = ex.execute("search_files", {"pattern": "**/*.py"})
+        assert "a.py" in result
+        assert "b.py" in result
+        assert "c.md" not in result
+
+    def test_no_match(self, tmp_path):
+        ex = make_executor(tmp_path)
+        assert ex.execute("search_files", {"pattern": "**/*.nope"}) == "无匹配"
+
+    def test_path_filter_scopes_search(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "a.py").write_text("")
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "b.py").write_text("")
+        ex = make_executor(tmp_path)
+        result = ex.execute("search_files", {"pattern": "**/*.py", "path": "src"})
+        assert "a.py" in result
+        assert "b.py" not in result
+
+
+class TestGrepFiles:
+    def test_simple_regex_match(self, tmp_path):
+        (tmp_path / "a.py").write_text("def foo():\n    return 1\n")
+        ex = make_executor(tmp_path)
+        result = ex.execute("grep_files", {"pattern": r"def \w+"})
+        assert "a.py:1: def foo():" in result
+
+    def test_glob_filter(self, tmp_path):
+        (tmp_path / "a.py").write_text("foo")
+        (tmp_path / "a.md").write_text("foo")
+        ex = make_executor(tmp_path)
+        result = ex.execute("grep_files", {"pattern": "foo", "glob": "*.py"})
+        assert "a.py" in result
+        assert "a.md" not in result
+
+    def test_truncates_at_100_matches(self, tmp_path):
+        # Generate 150 lines containing the pattern in a single file
+        (tmp_path / "many.txt").write_text("\n".join(f"foo {i}" for i in range(150)))
+        ex = make_executor(tmp_path)
+        result = ex.execute("grep_files", {"pattern": "foo"})
+        assert "已截断" in result
+        # Count actual match lines (excluding the truncation note)
+        match_lines = [l for l in result.splitlines() if l.startswith("many.txt:")]
+        assert len(match_lines) == 100
+
+    def test_skips_files_over_1mb(self, tmp_path):
+        big = tmp_path / "big.txt"
+        big.write_text("foo\n" * 200_000)  # ~1.2 MB
+        ex = make_executor(tmp_path)
+        result = ex.execute("grep_files", {"pattern": "foo"})
+        assert "过大" in result or result == "无匹配"

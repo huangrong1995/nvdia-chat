@@ -32,6 +32,118 @@ def _resolve_path(user_path: str, root: Path) -> Path:
     return candidate
 
 
-# Stub for Task 2; will be replaced with the real executor.
-def make_executor(root):
-    pass
+def _read_file(args: Dict[str, Any], root: Path) -> str:
+    path = _resolve_path(args["path"], root)
+    if not path.is_file():
+        return f"Error: 文件不存在: {args['path']}"
+    try:
+        content = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "Error: 是二进制文件,无法读取"
+    lines = content.splitlines()
+    if len(lines) > 200:
+        truncated = "\n".join(lines[:200])
+        return f"{truncated}\n...(共 {len(lines)} 行,后续用 grep_files 分段读)"
+    return content
+
+
+def _list_dir(args: Dict[str, Any], root: Path) -> str:
+    path = _resolve_path(args.get("path", "."), root)
+    if not path.is_dir():
+        return f"Error: 目录不存在: {args.get('path', '.')}"
+    entries = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+    if not entries:
+        return "(空目录)"
+    return "\n".join(
+        f"{e.name}/" if e.is_dir() else e.name for e in entries
+    )
+
+
+def _search_files(args: Dict[str, Any], root: Path) -> str:
+    base = _resolve_path(args.get("path", "."), root)
+    pattern = args["pattern"]
+    # If pattern is relative, make it absolute from base
+    full_pattern = str(base / pattern)
+    matches = sorted(base.glob(pattern) if not pattern.startswith("**")
+                     else [p for p in base.glob(pattern)])
+    # The above two-branch glob logic is needed because base.glob("**/*.py")
+    # works fine but base.glob("./**/*.py") doesn't in all Python versions.
+    if not matches:
+        return "无匹配"
+    return "\n".join(str(m.relative_to(root)) for m in matches)
+
+
+_GREP_PER_FILE_LIMIT = 20
+_GREP_GLOBAL_LIMIT = 100
+_GREP_FILE_SIZE_LIMIT = 1_000_000  # 1 MB
+
+
+def _grep_files(args: Dict[str, Any], root: Path) -> str:
+    base = _resolve_path(args.get("path", "."), root)
+    pattern_str = args["pattern"]
+    glob_filter = args.get("glob")
+    try:
+        regex = re.compile(pattern_str)
+    except re.error as e:
+        return f"Error: 无效正则表达式: {e}"
+
+    out: List[str] = []
+    skipped: List[str] = []
+    truncated = False
+
+    candidates = list(base.rglob(glob_filter)) if glob_filter else [p for p in base.rglob("*") if p.is_file()]
+    for f in candidates:
+        if len(out) >= _GREP_GLOBAL_LIMIT:
+            truncated = True
+            break
+        try:
+            if f.stat().st_size > _GREP_FILE_SIZE_LIMIT:
+                skipped.append(f"{f.relative_to(root)}: 文件过大,跳过")
+                continue
+            file_rel = str(f.relative_to(root))
+            for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if regex.search(line):
+                    if len(out) >= _GREP_GLOBAL_LIMIT:
+                        truncated = True
+                        break
+                    out.append(f"{file_rel}:{lineno}: {line}")
+            if len(out) >= _GREP_GLOBAL_LIMIT:
+                truncated = True
+                break
+        except (OSError, UnicodeDecodeError):
+            continue
+
+    if not out and not skipped:
+        return "无匹配"
+    if truncated:
+        out.append(f"(已截断,前 {_GREP_GLOBAL_LIMIT} 个匹配)")
+    return "\n".join(out + skipped)
+
+
+# Stub dispatch — Task 5 will replace this with the full ToolExecutor.
+_TOOL_DISPATCH: Dict[str, Callable[[Dict[str, Any], Path], str]] = {
+    "read_file": _read_file,
+    "list_dir": _list_dir,
+    "search_files": _search_files,
+    "grep_files": _grep_files,
+}
+
+
+class _StubExecutor:
+    """Minimal executor for Task 2 tests. Replaced in Task 5."""
+    def __init__(self, root: Path):
+        self.root = root
+
+    def execute(self, name: str, args: Dict[str, Any]) -> str:
+        if name not in _TOOL_DISPATCH:
+            return f"Error: 未知工具 '{name}'"
+        try:
+            return _TOOL_DISPATCH[name](args, self.root)
+        except PathOutsideRoot as e:
+            return f"Error: {e}"
+        except Exception as e:
+            return f"Error: {type(e).__name__}: {e}"
+
+
+def make_executor(root: Path) -> _StubExecutor:
+    return _StubExecutor(root)
