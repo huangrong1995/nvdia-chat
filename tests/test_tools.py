@@ -230,3 +230,59 @@ class TestWriteFile:
         captured = capsys.readouterr().out
         assert "共 100 行" in captured
         assert "...(前 30 行" in captured
+
+
+class TestEditFile:
+    def test_single_match_replaces(self, tmp_path, monkeypatch):
+        (tmp_path / "a.py").write_text("foo\nbar\nbaz\n")
+        monkeypatch.setattr("builtins.input", lambda _: "")
+        ex = make_executor(tmp_path)
+        result = ex.execute("edit_file", {
+            "path": "a.py", "old_text": "bar", "new_text": "BAR",
+        })
+        assert (tmp_path / "a.py").read_text() == "foo\nBAR\nbaz\n"
+        assert "已写入" in result
+
+    def test_zero_matches_errors(self, tmp_path, monkeypatch):
+        (tmp_path / "a.py").write_text("foo\n")
+        monkeypatch.setattr("builtins.input", lambda _: "")
+        ex = make_executor(tmp_path)
+        result = ex.execute("edit_file", {
+            "path": "a.py", "old_text": "nothere", "new_text": "x",
+        })
+        assert "未在文件中找到" in result
+        assert (tmp_path / "a.py").read_text() == "foo\n"
+
+    def test_multiple_matches_errors(self, tmp_path, monkeypatch):
+        (tmp_path / "a.py").write_text("foo\nfoo\n")
+        monkeypatch.setattr("builtins.input", lambda _: "")
+        ex = make_executor(tmp_path)
+        result = ex.execute("edit_file", {
+            "path": "a.py", "old_text": "foo", "new_text": "bar",
+        })
+        assert "2 个位置" in result
+        assert "未应用" in result or "唯一" in result
+        assert (tmp_path / "a.py").read_text() == "foo\nfoo\n"
+
+    def test_diff_shown_in_preview(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "a.py").write_text("foo\nbar\n")
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        ex = make_executor(tmp_path)
+        ex.execute("edit_file", {
+            "path": "a.py", "old_text": "bar", "new_text": "BAR",
+        })
+        out = capsys.readouterr().out
+        assert "--- a.py" in out
+        assert "+++ a.py" in out
+        assert "-bar" in out
+        assert "+BAR" in out
+
+    def test_user_cancel_does_not_modify(self, tmp_path, monkeypatch):
+        (tmp_path / "a.py").write_text("foo\n")
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+        ex = make_executor(tmp_path)
+        result = ex.execute("edit_file", {
+            "path": "a.py", "old_text": "foo", "new_text": "FOO",
+        })
+        assert "拒绝" in result
+        assert (tmp_path / "a.py").read_text() == "foo\n"

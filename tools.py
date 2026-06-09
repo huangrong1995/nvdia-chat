@@ -189,6 +189,49 @@ def _write_file(args: Dict[str, Any], root: Path) -> str:
 _TOOL_DISPATCH["write_file"] = _write_file
 
 
+def _edit_file(args: Dict[str, Any], root: Path) -> str:
+    path = _resolve_path(args["path"], root)
+    old_text = args["old_text"]
+    new_text = args["new_text"]
+    if not path.is_file():
+        return f"Error: 文件不存在: {args['path']}"
+
+    original = path.read_text(encoding="utf-8")
+    count = original.count(old_text)
+
+    if count == 0:
+        return "Error: old_text 未在文件中找到,请用 read_file 重新读取"
+    if count > 1:
+        return f"Error: 在 {count} 个位置找到匹配,请提供更多上下文让 old_text 唯一"
+
+    new_content = original.replace(old_text, new_text, 1)
+
+    # Unified diff
+    diff = "".join(difflib.unified_diff(
+        original.splitlines(keepends=True),
+        new_content.splitlines(keepends=True),
+        fromfile=f"{args['path']} (before)",
+        tofile=f"{args['path']} (after)",
+    ))
+    print(f"\n{'-' * 30} 工具调用: edit_file {'-' * 30}")
+    print(f"文件: {args['path']}")
+    print(diff)
+
+    if not _confirm("确认写入", default=True):
+        return "用户拒绝写入。修改未应用。"
+
+    path.write_text(new_content, encoding="utf-8")
+    # Report line-count delta
+    old_lines = original.splitlines()
+    new_lines = new_content.splitlines()
+    delta = len(new_lines) - len(old_lines)
+    sign = "+" if delta >= 0 else ""
+    return f"已写入 {args['path']} ({sign}{delta} 行变更)"
+
+
+_TOOL_DISPATCH["edit_file"] = _edit_file
+
+
 class _StubExecutor:
     """Minimal executor for Task 2 tests. Replaced in Task 5."""
     def __init__(self, root: Path):
