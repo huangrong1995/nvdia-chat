@@ -311,3 +311,31 @@ class TestToolExecutor:
         result = ex.execute("read_file", {})  # no 'path'
         assert result.startswith("Error:")
         assert "path" in result or "缺少" in result
+
+
+class TestToolDefinitions:
+    def test_definitions_have_required_fields(self):
+        from tools import TOOL_DEFINITIONS
+        names = set()
+        for td in TOOL_DEFINITIONS:
+            assert td["type"] == "function"
+            fn = td["function"]
+            assert "name" in fn
+            assert "description" in fn
+            assert "parameters" in fn
+            params = fn["parameters"]
+            assert params["type"] == "object"
+            assert "properties" in params
+            names.add(fn["name"])
+        # All 6 tools present
+        assert names == {"read_file", "list_dir", "search_files", "grep_files", "write_file", "edit_file"}
+
+    def test_write_and_edit_have_required_args(self):
+        from tools import TOOL_DEFINITIONS
+        for td in TOOL_DEFINITIONS:
+            if td["function"]["name"] in ("write_file", "edit_file"):
+                required = set(td["function"]["parameters"].get("required", []))
+                if td["function"]["name"] == "write_file":
+                    assert required == {"path", "content"}
+                else:
+                    assert required == {"path", "old_text", "new_text"}

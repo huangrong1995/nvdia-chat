@@ -12,6 +12,99 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
+TOOL_DEFINITIONS: List[Dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取文件完整内容。文件 > 200 行时只返回前 200 行 + 提示后续可用 grep_files 分段读。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "相对于项目根的路径,如 'src/api.py'"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "列出目录内容(文件和子目录名),不递归。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "目录路径,默认 '.'"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "按 glob 模式匹配文件路径(如 '**/*.py'、'src/**/*.md')。返回匹配的文件路径列表。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "glob 模式"},
+                    "path": {"type": "string", "description": "搜索根目录,默认 '.'"},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep_files",
+            "description": "在文件中搜索正则表达式,返回 'path:line: 内容' 格式。每文件最多 20 个匹配,全目录最多 100 个匹配。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "正则表达式"},
+                    "path": {"type": "string", "description": "搜索根目录,默认 '.'"},
+                    "glob": {"type": "string", "description": "可选,先按 glob 过滤文件(如 '*.py')"},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "创建或覆盖文件。会先打印内容预览,等待用户 y/n 确认(默认 y)。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径"},
+                    "content": {"type": "string", "description": "完整文件内容"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "对文件做精确的 find-and-replace 替换。多次 old_text 出现时会全部替换(传 -1 显式禁止)。同样需要 y/n 确认。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径"},
+                    "old_text": {"type": "string", "description": "要被替换的精确文本"},
+                    "new_text": {"type": "string", "description": "替换后的文本"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+]
+
+
 class PathOutsideRoot(Exception):
     """Raised when a user-supplied path resolves outside the sandbox root."""
 
