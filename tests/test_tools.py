@@ -20,6 +20,12 @@ class TestResolvePath:
         result = _resolve_path(str(tmp_path / "a.txt"), tmp_path)
         assert result == (tmp_path / "a.txt").resolve()
 
+    def test_absolute_path_outside_root_raises(self, tmp_path):
+        # Symmetric to test_dotdot_traversal_raises: LLM might hand back
+        # an absolute path it learned from a tool result.
+        with pytest.raises(PathOutsideRoot):
+            _resolve_path("/etc/passwd", tmp_path)
+
     def test_dotdot_traversal_raises(self, tmp_path):
         with pytest.raises(PathOutsideRoot):
             _resolve_path("../etc/passwd", tmp_path)
