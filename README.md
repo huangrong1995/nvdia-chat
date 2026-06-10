@@ -188,6 +188,7 @@ export OPENAI_API_KEY=<任意非空字符串>     # 代理不验证内容,只是
 **日志和 PID**:
 - PID 文件:`~/.nvidia_chat/serve.pid`
 - Log 文件:`~/.nvidia_chat/serve.log`(daemon 模式)
+- 高级用户可通过环境变量覆盖:`NVIDIA_CHAT_PID_FILE` / `NVIDIA_CHAT_LOG_FILE` / `NVIDIA_CHAT_SERVE_PORT`
 
 ### 7. API Key 配置(优先级从高到低)
 

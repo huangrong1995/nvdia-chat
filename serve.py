@@ -77,10 +77,6 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(auth[7:], self.server.api_key)
 
-    def _log_access(self, status: int, elapsed: float):
-        # Wired up in Task 7 (PID lifecycle) when the access log is finalized.
-        print(f"  {self.command} {self.path} → {status} ({elapsed:.3f}s)", flush=True)
-
     def _status_page(self):
         body = b"<h1>OpenAI-compatible proxy</h1>"
         self.send_response(200)
@@ -92,7 +88,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _health(self):
         uptime = time.time() - self.server.start_time
         # request_count is incremented by do_GET
-        body = json.dumps({"status": "ok", "uptime": round(uptime, 3)}).encode()
+        body = json.dumps({
+            "status": "ok",
+            "uptime": round(uptime, 3),
+            "requests": self.server.request_count,
+        }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
