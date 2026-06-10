@@ -10,9 +10,12 @@ No new dependencies — uses only Python 3.10+ stdlib.
 
 import json
 import hmac
+import os
+import signal
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 
 from api import NVIDIAAPI
 
@@ -227,3 +230,100 @@ class ServeServer(ThreadingHTTPServer):
         self.start_time = time.time()
         self.request_count = 0
         self.localhost_only = host in ("127.0.0.1", "::1", "localhost")
+
+
+# ────────── PID file management ──────────
+
+
+def read_pid_file() -> Optional[int]:
+    """Read the PID from PID_FILE. Returns None if missing or invalid."""
+    if not PID_FILE.is_file():
+        return None
+    try:
+        return int(PID_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def write_pid_file(pid: int) -> None:
+    """Write pid to PID_FILE. Creates parent dirs as needed."""
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(f"{pid}\n")
+
+
+def remove_pid_file() -> None:
+    """Remove PID_FILE if it exists. No-op if missing."""
+    try:
+        PID_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def is_process_alive(pid: int) -> bool:
+    """Return True if a process with the given PID is running.
+
+    Uses os.kill(pid, 0) which doesn't send a signal but raises
+    ProcessLookupError if the process doesn't exist.
+    """
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def send_signal_and_wait(pid: int, sig: int, timeout: float = 5.0) -> bool:
+    """Send sig to pid, wait up to timeout seconds for it to exit. Returns True if exited."""
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        return True
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not is_process_alive(pid):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def cmd_serve_stop() -> int:
+    """Stop the daemon. Returns exit code (0 on success)."""
+    pid = read_pid_file()
+    if pid is None:
+        print("未运行 (no pid file)")
+        return 0
+    if not is_process_alive(pid):
+        print(f"清理 stale pid {pid}")
+        remove_pid_file()
+        return 0
+    print(f"停止 daemon (pid {pid})...")
+    if send_signal_and_wait(pid, signal.SIGTERM, timeout=5.0):
+        print(f"已停止 (pid {pid})")
+    else:
+        print(f"5s 内未退出,发送 SIGKILL")
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.5)
+    remove_pid_file()
+    return 0
+
+
+def cmd_serve_status() -> int:
+    """Print daemon status. Returns 0 if running, 1 otherwise."""
+    pid = read_pid_file()
+    if pid is None:
+        print("stopped")
+        return 0
+    if not is_process_alive(pid):
+        print(f"stopped (stale pid at {PID_FILE})")
+        return 1
+    # Probe /health
+    try:
+        import urllib.request
+        port = int(os.environ.get("NVIDIA_CHAT_SERVE_PORT", "8000"))
+        req = urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+        body = req.read().decode()
+        print(f"running\n  pid: {pid}\n  port: {port}\n  /health: {body.strip()}")
+        return 0
+    except Exception as e:
+        print(f"running but /health not responding ({e})")
+        return 1

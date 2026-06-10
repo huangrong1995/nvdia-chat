@@ -1,13 +1,24 @@
 """Tests for serve.py: OpenAI-compatible HTTP proxy."""
 import json
+import os
+import signal
 import socket
+import subprocess
+import sys
 import time
 
 import pytest
 import threading
 from http.client import HTTPConnection
+from pathlib import Path
 
-from serve import ServeServer
+from serve import (
+    ServeServer,
+    PID_FILE, LOG_FILE,
+    read_pid_file, write_pid_file, remove_pid_file,
+    is_process_alive, send_signal_and_wait,
+    cmd_serve_stop, cmd_serve_status,
+)
 from api import NVIDIAAPI
 
 
@@ -356,3 +367,89 @@ class TestErrorResponses:
             srv.shutdown()
             srv.server_close()
             thread.join(timeout=5)
+
+
+class TestPIDFile:
+    def test_read_missing_returns_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("serve.PID_FILE", tmp_path / "nope.pid")
+        assert read_pid_file() is None
+
+    def test_write_then_read(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("serve.PID_FILE", tmp_path / "test.pid")
+        write_pid_file(12345)
+        assert read_pid_file() == 12345
+
+    def test_remove(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("serve.PID_FILE", tmp_path / "test.pid")
+        write_pid_file(12345)
+        assert read_pid_file() == 12345
+        remove_pid_file()
+        assert read_pid_file() is None
+
+    def test_is_process_alive_returns_true_for_self(self):
+        # Our own process is definitely alive
+        assert is_process_alive(os.getpid()) is True
+
+    def test_is_process_alive_returns_false_for_dead_pid(self):
+        # Use a very high PID that's almost certainly not in use
+        # (Note: not 100% portable, but for a non-existent PID in Linux, this works)
+        assert is_process_alive(999999) is False
+
+
+class TestServeStop:
+    def test_stop_no_pid_file_is_noop(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr("serve.PID_FILE", tmp_path / "nope.pid")
+        # Should not raise; should print "not running"
+        result = cmd_serve_stop()
+        captured = capsys.readouterr().out
+        assert "not running" in captured.lower() or "未运行" in captured
+
+    def test_stop_kills_daemon_and_removes_pid_file(self, tmp_path, monkeypatch):
+        pid_path = tmp_path / "test.pid"
+        monkeypatch.setattr("serve.PID_FILE", pid_path)
+
+        # Spawn a long-running subprocess
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            write_pid_file(proc.pid)
+            assert read_pid_file() == proc.pid
+
+            cmd_serve_stop()
+
+            # Wait for the process to die (up to 5s)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+            assert proc.poll() is not None, "subprocess should have been killed"
+            assert not pid_path.exists(), "PID file should have been removed"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_stop_cleans_stale_pid_file(self, tmp_path, monkeypatch, capsys):
+        pid_path = tmp_path / "test.pid"
+        monkeypatch.setattr("serve.PID_FILE", pid_path)
+        # Write a PID that doesn't exist
+        write_pid_file(999999)
+        assert pid_path.exists()
+
+        cmd_serve_stop()
+
+        assert not pid_path.exists(), "stale PID file should be cleaned"
+        captured = capsys.readouterr().out
+        assert "stale" in captured.lower() or "清理" in captured
+
+
+class TestServeStatus:
+    def test_status_no_pid_file_says_stopped(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr("serve.PID_FILE", tmp_path / "nope.pid")
+        result = cmd_serve_status()
+        captured = capsys.readouterr().out
+        assert "stopped" in captured.lower() or "未运行" in captured
+        assert result == 0  # exit code 0 for "stopped"
