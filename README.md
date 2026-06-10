@@ -153,7 +153,43 @@ LLM 可调用的 6 个工具:
 | `/help` | 显示帮助 |
 | `"""` | 进入多行输入 |
 
-### 6. API Key 配置(优先级从高到低)
+### 6. 启动 OpenAI 兼容代理 (`serve`)
+
+启动一个本地 HTTP 代理,把 OpenAI 格式的请求转发到 NVIDIA API。任何支持 "OpenAI API" 的工具(Aider / Cline / Cursor / Continue / Open WebUI 等)都能用它。
+
+```bash
+python nvidia_chat.py serve                    # 前台,127.0.0.1:8000,无需鉴权
+python nvidia_chat.py serve --port 9000        # 自定义端口
+python nvidia_chat.py serve --background       # 后台 daemon(POSIX only)
+python nvidia_chat.py serve --host 0.0.0.0 --api-key SECRET  # 外部访问(强制 Bearer)
+python nvidia_chat.py serve stop               # 停掉 daemon
+python nvidia_chat.py serve status             # 查 daemon 状态
+```
+
+**端点**:
+- `GET /` — 状态页(HTML)
+- `GET /health` — `{"status": "ok", "uptime": ...}`
+- `GET /v1/models` — 列出模型(透传 NVIDIA)
+- `POST /v1/chat/completions` — 对话完成(支持 `stream: true` SSE)
+
+**安全边界**:
+- 默认绑定 127.0.0.1,只接受本地连接
+- 绑定非本地地址时**必须**传 `--api-key`,客户端用 `Authorization: Bearer <key>` 访问
+- 不传 `--api-key` 但绑了 `0.0.0.0`: 所有外部连接 401(防止误配)
+- 请求 body 10MB 上限
+
+**配置 Aider / Cline 等工具**:
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+export OPENAI_API_KEY=<任意非空字符串>     # 代理不验证内容,只是 Bearer
+# 然后在工具里用 NVIDIA 模型名,比如 qwen/qwen3-next-80b-a3b-instruct
+```
+
+**日志和 PID**:
+- PID 文件:`~/.nvidia_chat/serve.pid`
+- Log 文件:`~/.nvidia_chat/serve.log`(daemon 模式)
+
+### 7. API Key 配置(优先级从高到低)
 
 ```bash
 # 1. 命令行参数(每次调用传入)
@@ -220,6 +256,9 @@ python3 nvidia_chat.py list
 | `chat --save FILE` | 退出时保存对话历史 |
 | `chat --resume FILE` | 从文件加载对话历史 |
 | `chat --tools` | 启用工具调用(LLM 可读写当前目录下的文件) |
+| `serve` | 启动 OpenAI 兼容 HTTP 代理 |
+| `serve stop` | 停掉后台 daemon |
+| `serve status` | 查 daemon 状态 |
 
 ## 开发
 
@@ -252,6 +291,6 @@ CI: GitHub Actions 跑 Python 3.10 / 3.11 / 3.12 矩阵(`.github/workflows/test.
 
 ## 路线图
 
-- [ ] `serve` — OpenAI 兼容代理(让其他工具用 NVIDIA 模型)
+- [x] `serve` — OpenAI 兼容代理(让其他工具用 NVIDIA 模型)
 - [x] `chat --tools` — 工具调用(function calling)
 - [ ] 多语言 README(EN/JA)
