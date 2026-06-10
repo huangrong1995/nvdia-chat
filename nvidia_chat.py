@@ -760,6 +760,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
                 print(f"{color('  [--tools 模式下使用非流式响应]', 'yellow')}\n")
             updated, final_text = run_tool_loop(
                 api, model, messages, max_iters=5, root=_Path.cwd(),
+                max_tokens=args.max_tokens, temperature=args.temperature,
             )
             messages = updated
             print()  # newline

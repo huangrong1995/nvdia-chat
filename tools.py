@@ -59,7 +59,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "grep_files",
-            "description": "在文件中搜索正则表达式,返回 'path:line: 内容' 格式。每文件最多 20 个匹配,全目录最多 100 个匹配。",
+            "description": "在文件中搜索正则表达式,返回 'path:line: 内容' 格式。全目录最多 100 个匹配,>1MB 的文件会被跳过。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -366,6 +366,8 @@ def run_tool_loop(
     *,
     max_iters: int = 5,
     root: Optional[Path] = None,
+    max_tokens: Optional[int] = None,
+    temperature: Optional[float] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """Drive the function-calling loop until the LLM gives a final answer.
 
@@ -377,8 +379,14 @@ def run_tool_loop(
         root = Path.cwd()
     executor = ToolExecutor(root)
 
+    extra: Dict[str, Any] = {}
+    if max_tokens is not None:
+        extra["max_tokens"] = max_tokens
+    if temperature is not None:
+        extra["temperature"] = temperature
+
     for _ in range(max_iters):
-        wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+        wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS, **extra)
         body = wrapped.get("response") or {}
         choices = body.get("choices") or []
         if not choices or "message" not in choices[0]:
@@ -419,7 +427,7 @@ def run_tool_loop(
         "role": "user",
         "content": "(系统提示:工具调用次数已达上限。请基于已读到的内容直接给出最终答案,不再调用工具。)",
     })
-    wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS)
+    wrapped = api.chat(model=model, messages=messages, tools=TOOL_DEFINITIONS, **extra)
     body = wrapped.get("response") or {}
     choices = body.get("choices") or []
     if choices and "message" in choices[0]:

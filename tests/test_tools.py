@@ -473,3 +473,50 @@ class TestRunToolLoop:
         assert new_messages[2]["tool_call_id"] == "c1"
         assert new_messages[3]["tool_call_id"] == "c2"
         assert final == "got both"
+
+    def test_max_tokens_and_temperature_passed_through(self, tmp_path):
+        """run_tool_loop should forward max_tokens and temperature to api.chat."""
+        from tools import run_tool_loop
+
+        captured = {}
+
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            captured.update(kwargs)
+            return {
+                "response": {"choices": [{"message": {"content": "ok", "role": "assistant"}}]},
+                "http_code": 200, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+            }
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        run_tool_loop(
+            _API(), model="m", messages=[{"role": "user", "content": "q"}],
+            max_iters=5, root=tmp_path,
+            max_tokens=2048, temperature=0.3,
+        )
+        assert captured.get("max_tokens") == 2048
+        assert captured.get("temperature") == 0.3
+
+    def test_max_tokens_omitted_when_none(self, tmp_path):
+        """When max_tokens/temperature are None, they should NOT be passed (API uses its defaults)."""
+        from tools import run_tool_loop
+
+        captured = {}
+
+        def fake_chat(*, model, messages, tools=None, **kwargs):
+            captured.update(kwargs)
+            return {
+                "response": {"choices": [{"message": {"content": "ok", "role": "assistant"}}]},
+                "http_code": 200, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+            }
+
+        class _API:
+            chat = staticmethod(fake_chat)
+
+        run_tool_loop(
+            _API(), model="m", messages=[{"role": "user", "content": "q"}],
+            max_iters=5, root=tmp_path,
+        )
+        assert "max_tokens" not in captured
+        assert "temperature" not in captured
