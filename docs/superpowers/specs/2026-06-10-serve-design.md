@@ -199,9 +199,17 @@ def _check_auth(self) -> bool:
     return hmac.compare_digest(auth[7:], expected)
 ```
 
+`localhost_only` is a boolean set on the `ServeServer` instance at startup, based on the parsed `--host` argument:
+- `127.0.0.1` or `::1` → `localhost_only = True`
+- anything else (`0.0.0.0`, LAN IP, hostname) → `localhost_only = False`
+
 - `hmac.compare_digest` prevents timing attacks (constant-time string comparison).
 - If `host != loopback` AND `--api-key` was not provided at startup, the server refuses all external traffic. This is a misconfiguration guard.
 - Client tools (Aider, Cline, etc.) typically require an `OPENAI_API_KEY` env var but don't validate its content against the upstream — they just send it as a Bearer token. Users can put any non-empty string in `OPENAI_API_KEY` when pointing at this proxy.
+
+### Shared `NVIDIAAPI` Instance
+
+`ServeServer.__init__` creates **one** `NVIDIAAPI` instance from the configured key at startup and reuses it across all requests. The class is stateless after construction (no per-request state), so sharing is safe and saves a tiny amount of setup time per request. If a future feature needs per-request key rotation, that can be added without breaking this design.
 
 ## Process Management
 
@@ -229,40 +237,34 @@ serve status        # check PID + /health
 
 ### Background (daemon) flow
 
-Standard double-fork for POSIX daemonization:
+Standard double-fork for POSIX daemonization. The parent process exits before any port-binding happens, so port conflicts surface as a silent daemon death — the user discovers it via `serve status` or by reading `LOG_FILE`. This is acceptable for v1 (a tiny race window) and avoids the complexity of pre-fork port probing.
 
 ```
-parent: original process
-  └─ fork #1
-        ├─ parent: write PID_FILE + exit 0
-        └─ child (intermediate)
-              ├─ setsid()  # new session, detach from tty
-              ├─ fork #2
-              │     ├─ intermediate: exit
-              │     └─ grandchild (real daemon)
-              │           ├─ redirect stdin → /dev/null
-              │           ├─ redirect stdout → LOG_FILE (append)
-              │           ├─ redirect stderr → LOG_FILE (append)
-              │           ├─ build ServeServer
-              │           ├─ bind port (EADDRINUSE? log + exit 1)
-              │           ├─ write PID_FILE (this is the "real" write; parent wrote a stale one before)
-              │           ├─ register SIGTERM → server.shutdown() + os.unlink(PID_FILE)
-              │           └─ server.serve_forever()  # blocks
-              │
-              └─ (intermediate exits before grandchild runs)
+parent: original process (interactive terminal)
+  └─ daemonize():
+       ├─ fork #1
+       │     ├─ parent: exit 0  (user gets prompt back)
+       │     └─ child (intermediate)
+       │           ├─ setsid()  # new session, detach from controlling tty
+       │           └─ fork #2
+       │                 ├─ intermediate: exit
+       │                 └─ grandchild (real daemon)
+       │                       ├─ redirect stdin → /dev/null
+       │                       ├─ redirect stdout → LOG_FILE (append, line-buffered)
+       │                       ├─ redirect stderr → LOG_FILE (append)
+       │                       ├─ build ServeServer
+       │                       ├─ bind port
+       │                       │     → OSError(EADDRINUSE)? log to LOG_FILE + exit 1
+       │                       ├─ write PID_FILE (single line: own PID + "\n")
+       │                       ├─ register SIGTERM → server.shutdown() + os.unlink(PID_FILE)
+       │                       └─ server.serve_forever()  # blocks
+       │
+       └─ (parent returns control to terminal; daemon is now a background process)
 ```
 
 **Why double-fork:** single-fork leaves the daemon as a session leader, which can re-acquire a controlling terminal on certain systems. Double-fork is the POSIX-canonical pattern.
 
-**Why parent writes a "stale" PID first then the daemon overwrites:** allows the parent to validate the port-bind step doesn't fail before forking. The daemon's `bind port` failure would also be visible in `LOG_FILE` (because the daemon's redirect happens before bind).
-
-Actually, **the simplest correct sequence:**
-
-1. In the original process (pre-fork): check port availability by attempting a temporary bind. If EADDRINUSE, exit 1 before forking. *(Optional optimization — saves a wasted fork.)*
-2. Fork #1: parent writes PID_FILE with the *child's* PID, then exits 0.
-3. Child: setsid, fork #2, redirect stdio, bind port, overwrite PID_FILE with own PID, serve_forever.
-
-Or even simpler: don't try to detect EADDRINUSE pre-fork. Just fork, daemonize, try to bind. If bind fails, log to LOG_FILE and exit 1. The parent already exited so the user sees "started" but the daemon dies. **This is acceptable** for v1 — the LOG_FILE will have the error, and `serve status` will report it as not running. *(Document the race.)*
+**Race condition (documented):** if port 8000 is already in use, the daemon silently dies after `fork + setsid + redirect stdio + bind`. The user sees their terminal prompt return cleanly (the parent already exited with 0), but the daemon is gone. `serve status` will report "stopped" and the LOG_FILE will contain the bind error. This is acceptable for v1.
 
 ### `serve stop` flow
 
