@@ -144,6 +144,83 @@ class TestAuth:
             thread.join(timeout=5)
 
 
+class TestChatNonStream:
+    def test_chat_non_stream_forwards_body_and_returns_response(self, monkeypatch):
+        captured = {}
+
+        def fake_chat(self, *, model, messages, max_tokens=1024, temperature=0.7,
+                      stream=False, timeout=120, thinking=True, tools=None):
+            captured["payload_args"] = dict(model=model, messages=messages, max_tokens=max_tokens, temperature=temperature)
+            return {
+                "response": {"id": "x", "choices": [{"message": {"role": "assistant", "content": "hello back"}}]},
+                "http_code": 200, "elapsed": 0.5, "time_total": 0.5, "time_ttfb": 0.1,
+            }
+
+        monkeypatch.setattr(NVIDIAAPI, "chat", fake_chat)
+
+        srv = ServeServer(host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            body = json.dumps({
+                "model": "qwen/qwen3-next-80b-a3b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+            }).encode()
+            resp = _post(port, "/v1/chat/completions", body)
+            assert resp.status == 200
+            assert resp.getheader("Content-Type") == "application/json"
+            data = json.loads(resp.read())
+            assert data["choices"][0]["message"]["content"] == "hello back"
+            assert captured["payload_args"]["model"] == "qwen/qwen3-next-80b-a3b-instruct"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+
+class TestChatStream:
+    def test_chat_stream_forwards_sse_chunks_byte_for_byte(self, monkeypatch):
+        chunks = [
+            b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n',
+            b'data: {"choices":[{"delta":{"content":" world"}}]}\n\n',
+            b'data: [DONE]\n\n',
+        ]
+
+        def fake_stream(self, payload, timeout, **kw):
+            return iter(chunks)
+
+        monkeypatch.setattr(NVIDIAAPI, "_chat_stream", fake_stream)
+
+        srv = ServeServer(host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            body = json.dumps({
+                "model": "qwen/qwen3-next-80b-a3b-instruct",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            }).encode()
+            resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+            assert resp.status == 200
+            assert resp.getheader("Content-Type") == "text/event-stream"
+            # Read the full body
+            data = b""
+            while True:
+                chunk = resp.read(4096)
+                if not chunk:
+                    break
+                data += chunk
+            # All 3 SSE chunks present, in order
+            for c in chunks:
+                assert c in data, f"missing chunk: {c!r}"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+
 class TestModelsProxy:
     def test_models_returns_nvidia_response_verbatim(self, monkeypatch):
         sample = {

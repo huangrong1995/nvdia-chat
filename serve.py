@@ -110,8 +110,83 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _proxy_chat(self):
-        # Implemented in Task 5
-        self._send_error(501, "not_implemented", "chat proxy not yet implemented")
+        # Read body
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            self._send_error(411, "client_error", "Content-Length required")
+            return
+        try:
+            length = int(cl)
+        except ValueError:
+            self._send_error(400, "client_error", "invalid Content-Length")
+            return
+        if length > 10 * 1024 * 1024:
+            self._send_error(413, "client_error", "request body too large")
+            return
+        body_bytes = self.rfile.read(length)
+
+        # Parse JSON
+        try:
+            payload = json.loads(body_bytes)
+        except json.JSONDecodeError as e:
+            self._send_error(400, "client_error", f"invalid JSON: {e}")
+            return
+
+        # Basic validation
+        if not isinstance(payload, dict):
+            self._send_error(400, "client_error", "body must be a JSON object")
+            return
+        if "model" not in payload:
+            self._send_error(400, "client_error", "missing required field: model")
+            return
+        if "messages" not in payload:
+            self._send_error(400, "client_error", "missing required field: messages")
+            return
+
+        is_stream = bool(payload.get("stream", False))
+
+        if is_stream:
+            self._proxy_chat_stream(payload)
+        else:
+            self._proxy_chat_non_stream(payload)
+
+    def _proxy_chat_non_stream(self, payload: dict):
+        try:
+            wrapped = self.server.api.chat(**payload)
+        except Exception as e:
+            self._send_error(502, "upstream_error", f"NVIDIA unreachable: {e}")
+            return
+        body = wrapped.get("response") or {"error": {"message": "empty upstream response"}}
+        status = wrapped.get("http_code", 200)
+        # If status is non-2xx, return it as-is
+        body_bytes = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body_bytes)))
+        self.end_headers()
+        self.wfile.write(body_bytes)
+
+    def _proxy_chat_stream(self, payload: dict):
+        # Set SSE headers
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            for chunk in self.server.api._chat_stream(payload, timeout=180):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except BrokenPipeError:
+            # Client disconnected mid-stream; silently clean up
+            return
+        except Exception as e:
+            # Best-effort error to client; if headers already sent, can't 502
+            try:
+                err = f"data: {{\"error\": {{\"message\": \"{e}\"}}}}\n\n"
+                self.wfile.write(err.encode())
+                self.wfile.flush()
+            except Exception:
+                pass
 
     # ────────── error helper ──────────
 
