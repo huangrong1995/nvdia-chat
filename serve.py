@@ -12,7 +12,6 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
 
 
 PID_FILE = Path.home() / ".nvidia_chat" / "serve.pid"
@@ -54,14 +53,16 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         return True
 
     def _log_access(self, status: int, elapsed: float):
-        # Implemented in Task 1 (basic version)
+        # Wired up in Task 7 (PID lifecycle) when the access log is finalized.
         print(f"  {self.command} {self.path} → {status} ({elapsed:.3f}s)", flush=True)
 
     def _status_page(self):
+        body = b"<h1>OpenAI-compatible proxy</h1>"
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"<h1>OpenAI-compatible proxy</h1>")
+        self.wfile.write(body)
 
     def _health(self):
         # Implemented in Task 2

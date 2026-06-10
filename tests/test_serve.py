@@ -2,7 +2,6 @@
 import pytest
 import threading
 from http.client import HTTPConnection
-from http.server import HTTPServer
 
 from serve import ServeServer
 from api import NVIDIAAPI
