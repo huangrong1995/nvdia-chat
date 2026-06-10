@@ -1,5 +1,6 @@
 """Tests for serve.py: OpenAI-compatible HTTP proxy."""
 import json
+import socket
 import time
 
 import pytest
@@ -249,6 +250,108 @@ class TestModelsProxy:
             body = json.loads(resp.read())
             assert body == sample
             assert captured.get("called") is True
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+
+class TestBodyLimits:
+    def test_oversized_body_returns_413(self, server):
+        srv, port = server
+        # 11 MB > 10 MB cap. Use raw socket so the client doesn't try to
+        # send the actual body after the server closes the connection.
+        s = socket.create_connection(("127.0.0.1", port), timeout=2)
+        cl = 11 * 1024 * 1024
+        req = (
+            f"POST /v1/chat/completions HTTP/1.1\r\n"
+            f"Host: localhost\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {cl}\r\n"
+            f"\r\n"
+        ).encode()
+        s.sendall(req)
+        # Drain until the server closes the connection.
+        data = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        s.close()
+        assert b"413" in data
+        assert b"too large" in data
+
+    def test_post_without_content_length_returns_411(self, server):
+        srv, port = server
+        # Use raw socket to omit Content-Length
+        s = socket.create_connection(("127.0.0.1", port), timeout=2)
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n{}")
+        # Read status line
+        data = s.recv(4096)
+        s.close()
+        assert b"411" in data
+
+    def test_invalid_json_returns_400(self, server):
+        srv, port = server
+        body = b"not json at all"
+        resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+        assert resp.status == 400
+        assert b"invalid JSON" in resp.read()
+
+    def test_missing_model_returns_400(self, server):
+        srv, port = server
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+        resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+        assert resp.status == 400
+        assert b"model" in resp.read()
+
+    def test_missing_messages_returns_400(self, server):
+        srv, port = server
+        body = json.dumps({"model": "x"}).encode()
+        resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+        assert resp.status == 400
+        assert b"messages" in resp.read()
+
+
+class TestErrorResponses:
+    def test_nvidia_4xx_forwarded_verbatim(self, monkeypatch):
+        def fake_chat(self, **kw):
+            return {
+                "response": {"error": {"message": "model not found", "type": "invalid_request"}},
+                "http_code": 404, "elapsed": 0.1, "time_total": 0.1, "time_ttfb": 0.1,
+            }
+        monkeypatch.setattr(NVIDIAAPI, "chat", fake_chat)
+
+        srv = ServeServer(host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            body = json.dumps({"model": "x", "messages": [{"role": "user", "content": "hi"}]}).encode()
+            resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+            assert resp.status == 404
+            data = json.loads(resp.read())
+            assert data["error"]["message"] == "model not found"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+    def test_nvidia_unreachable_returns_502(self, monkeypatch):
+        def fake_chat(self, **kw):
+            raise ConnectionError("could not connect")
+        monkeypatch.setattr(NVIDIAAPI, "chat", fake_chat)
+
+        srv = ServeServer(host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            body = json.dumps({"model": "x", "messages": [{"role": "user", "content": "hi"}]}).encode()
+            resp = _post(port, "/v1/chat/completions", body, content_length=len(body))
+            assert resp.status == 502
+            assert b"unreachable" in resp.read()
         finally:
             srv.shutdown()
             srv.server_close()
