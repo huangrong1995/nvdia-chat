@@ -28,6 +28,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # ────────── routing ──────────
 
     def do_GET(self):
+        self.server.request_count += 1
         if self.path == "/":
             self._status_page()
         elif self.path == "/health":
@@ -38,6 +39,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._send_error(404, "client_error", f"not found: {self.path}")
 
     def do_POST(self):
+        self.server.request_count += 1
         if self.path == "/v1/chat/completions":
             self._proxy_chat()
         elif self.path in ("/", "/health", "/v1/models"):
@@ -65,8 +67,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _health(self):
-        # Implemented in Task 2
-        body = json.dumps({"status": "ok", "uptime": 0.0}).encode()
+        uptime = time.time() - self.server.start_time
+        # request_count is incremented by do_GET
+        body = json.dumps({"status": "ok", "uptime": round(uptime, 3)}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

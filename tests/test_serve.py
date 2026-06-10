@@ -1,4 +1,7 @@
 """Tests for serve.py: OpenAI-compatible HTTP proxy."""
+import json
+import time
+
 import pytest
 import threading
 from http.client import HTTPConnection
@@ -57,3 +60,22 @@ class TestRouting:
         resp = _post(port, "/v1/models", b"{}")
         assert resp.status == 405
         assert resp.getheader("Allow") == "GET"
+
+
+class TestHealth:
+    def test_health_returns_ok_with_uptime(self, server):
+        srv, port = server
+        time.sleep(0.1)  # let uptime tick
+        resp = _get(port, "/health")
+        assert resp.status == 200
+        body = json.loads(resp.read())
+        assert body["status"] == "ok"
+        assert body["uptime"] > 0.0
+
+    def test_health_increments_request_count(self, server):
+        srv, port = server
+        for _ in range(3):
+            _get(port, "/health").read()
+        # request_count is bumped on the server, not per-handler;
+        # check via the server attribute
+        assert srv.request_count == 3
