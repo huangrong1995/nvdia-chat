@@ -115,6 +115,32 @@ python3 nvidia_chat.py chat --resume session.json             # 启动时加载
 python3 nvidia_chat.py chat --save s.json --resume s.json     # 保存并继续上次
 ```
 
+### 5.1 工具调用 (`--tools`)
+
+让 LLM 读写当前目录下的文件(沙箱锁定为启动时的 cwd)。
+
+```bash
+python3 nvidia_chat.py chat --tools
+```
+
+LLM 可调用的 6 个工具:
+
+| 工具 | 用途 | 需要确认 |
+|---|---|---|
+| `read_file(path)` | 读完整文件(>200 行截断) | 否 |
+| `list_dir(path=".")` | 列目录内容 | 否 |
+| `search_files(pattern, path=".")` | glob 匹配文件 | 否 |
+| `grep_files(pattern, path=".", glob=None)` | 正则搜索(每文件 20 / 全局 100 上限) | 否 |
+| `write_file(path, content)` | 创建/覆盖文件 | **是**(默认 y) |
+| `edit_file(path, old_text, new_text)` | find-and-replace | **是**(默认 y) |
+
+**安全边界**:
+- 沙箱 = 启动时 cwd 锁定的目录,`../` 逃逸被拒绝
+- 写操作前打印 diff(edit_file)或内容预览(write_file),等待 `y/n` 确认(默认 y)
+- 每轮最多 5 次工具调用,达到后自动注入总结请求
+
+**注意**: `--tools` 模式强制非流式响应(避免与 function-calling 的 SSE delta 解析冲突)。
+
 **对话内快捷命令:**
 
 | 命令 | 作用 |
@@ -193,6 +219,7 @@ python3 nvidia_chat.py list
 | `chat --no-thinking` | 禁用思考过程(qwen3) |
 | `chat --save FILE` | 退出时保存对话历史 |
 | `chat --resume FILE` | 从文件加载对话历史 |
+| `chat --tools` | 启用工具调用(LLM 可读写当前目录下的文件) |
 
 ## 开发
 
@@ -226,5 +253,5 @@ CI: GitHub Actions 跑 Python 3.10 / 3.11 / 3.12 矩阵(`.github/workflows/test.
 ## 路线图
 
 - [ ] `serve` — OpenAI 兼容代理(让其他工具用 NVIDIA 模型)
-- [ ] `chat --tools` — 工具调用(function calling)
+- [x] `chat --tools` — 工具调用(function calling)
 - [ ] 多语言 README(EN/JA)
