@@ -499,11 +499,17 @@ class TestDaemon:
         env["NVIDIA_CHAT_PID_FILE"] = str(pid_file)
         env["NVIDIA_CHAT_LOG_FILE"] = str(log_file)
 
+        # Resolve nvidia_chat.py path from this test's location, NOT a
+        # hardcoded absolute path (CI checks out the repo at
+        # $GITHUB_WORKSPACE, not /home/workspace/...).
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cli_path = os.path.join(repo_root, "nvidia_chat.py")
+
         proc = subprocess.Popen(
-            [sys.executable, "nvidia_chat.py", "serve", "--background",
+            [sys.executable, cli_path, "serve", "--background",
              "--port", str(free_port), "--host", "127.0.0.1"],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd="/home/workspace/code/github/nvidia_chat",
+            cwd=repo_root,
         )
 
         try:
