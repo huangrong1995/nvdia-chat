@@ -453,3 +453,24 @@ class TestServeStatus:
         captured = capsys.readouterr().out
         assert "stopped" in captured.lower() or "未运行" in captured
         assert result == 0  # exit code 0 for "stopped"
+
+
+class TestServeCLI:
+    def test_serve_subcommand_registered(self):
+        from nvidia_chat import SUBCOMMANDS
+        assert "serve" in SUBCOMMANDS
+
+    def test_serve_help_lists_options(self, capsys):
+        from nvidia_chat import main
+        import sys
+        old_argv = sys.argv
+        try:
+            sys.argv = ["nvidia_chat.py", "serve", "--help"]
+            with pytest.raises(SystemExit):
+                main()
+            captured = capsys.readouterr()
+            # Help should mention --port, --host, --api-key, --background
+            for opt in ["--port", "--host", "--api-key", "--background"]:
+                assert opt in captured.out, f"missing {opt} in help"
+        finally:
+            sys.argv = old_argv

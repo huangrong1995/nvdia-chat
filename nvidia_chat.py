@@ -21,6 +21,7 @@ import sys
 import argparse
 import time
 import json
+import signal
 from typing import Any, Dict, List, Optional, Sequence
 
 from config import (
@@ -915,6 +916,84 @@ def _add_chat_args(subparsers: argparse._SubParsersAction) -> None:
                    help="启用工具调用(function calling):LLM 可读写当前目录下的文件(写需 y/n 确认)")
 
 
+def _add_serve_args(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser("serve", help="OpenAI 兼容 HTTP 代理(默认前台,Ctrl-C 停止)")
+    p.add_argument("action", nargs="?", default="start", choices=["start", "stop", "status"],
+                   help="start(默认) / stop / status")
+    p.add_argument("--host", default="127.0.0.1", help="绑定地址 (默认 127.0.0.1)")
+    p.add_argument("--port", "-p", type=int, default=8000, help="端口 (默认 8000)")
+    p.add_argument("--api-key", help="非本地绑定时需要的 Bearer 令牌")
+    p.add_argument("--background", action="store_true", help="后台 daemon (POSIX only)")
+
+
+def cmd_serve(args: argparse.Namespace) -> None:
+    """Start/stop/status the OpenAI-compatible proxy."""
+    from serve import (
+        ServeServer, cmd_serve_stop, cmd_serve_status, write_pid_file,
+        remove_pid_file, PID_FILE, LOG_FILE,
+    )
+
+    action = getattr(args, "action", "start")
+    if action == "stop":
+        sys.exit(cmd_serve_stop())
+    if action == "status":
+        sys.exit(cmd_serve_status())
+
+    # action == "start"
+    api = make_api(args)
+    if api is None:
+        return
+
+    # Override the api_key on the server-side api with the explicit --api-key
+    if getattr(args, "api_key", None):
+        api.api_key = args.api_key
+
+    if args.background:
+        import os
+        if os.name != "posix":
+            print(f"\n{color('错误: --background 仅支持 POSIX 系统(macOS/Linux)', 'red')}\n")
+            return
+        from serve import daemonize
+        daemonize(PID_FILE, LOG_FILE)
+        # After daemonize, we're the grandchild process. Continue serving.
+
+    print(f"""
+{color('┌──────────────────────────────────────────────────────────────────────┐', 'header')}
+{color('│', 'header')}  OpenAI 兼容代理已启动                                                {color('│', 'header')}
+{color('│', 'header')}  端点: http://{args.host}:{args.port}/v1                              {color('│', 'header')}
+{color('│', 'header')}  状态页: http://{args.host}:{args.port}/                            {color('│', 'header')}
+{color('│', 'header')}  鉴权: {'关闭(localhost)' if args.host in ('127.0.0.1', '::1') else 'Bearer Token'}            {color('│', 'header')}
+{color('│', 'header')}  停止: Ctrl-C (前台) / serve stop (后台)                          {color('│', 'header')}
+{color('└──────────────────────────────────────────────────────────────────────┘', 'header')}
+""")
+
+    server = ServeServer(
+        host=args.host,
+        port=args.port,
+        api_key=getattr(args, "api_key", "") or "",
+    )
+    server.api = api  # reuse the API we already created (with the right key)
+    # In daemon mode, record our PID
+    if args.background:
+        write_pid_file(os.getpid())
+
+    def _shutdown(signum, frame):
+        print(f"\n  {color('收到信号,关闭中...', 'yellow')}")
+        server.shutdown()
+        if args.background:
+            remove_pid_file()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        if args.background:
+            remove_pid_file()
+
+
 # 注册表: 命令名 → (handler, arg-adder)。main() 启动时按表挂载。
 SUBCOMMANDS: Dict[str, tuple] = {
     "list": (cmd_list, _add_list_args),
@@ -922,6 +1001,7 @@ SUBCOMMANDS: Dict[str, tuple] = {
     "bench": (cmd_bench, _add_bench_args),
     "compare": (cmd_compare, _add_compare_args),
     "chat": (cmd_chat, _add_chat_args),
+    "serve": (cmd_serve, _add_serve_args),  # ← new
 }
 
 
