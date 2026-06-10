@@ -20,8 +20,8 @@ from typing import Optional
 from api import NVIDIAAPI
 
 
-PID_FILE = Path.home() / ".nvidia_chat" / "serve.pid"
-LOG_FILE = Path.home() / ".nvidia_chat" / "serve.log"
+PID_FILE = Path(os.environ.get("NVIDIA_CHAT_PID_FILE", str(Path.home() / ".nvidia_chat" / "serve.pid")))
+LOG_FILE = Path(os.environ.get("NVIDIA_CHAT_LOG_FILE", str(Path.home() / ".nvidia_chat" / "serve.log")))
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
@@ -327,3 +327,44 @@ def cmd_serve_status() -> int:
     except Exception as e:
         print(f"running but /health not responding ({e})")
         return 1
+
+
+def daemonize(pid_file: Path, log_file: Path) -> None:
+    """POSIX double-fork to daemonize the current process.
+
+    After this call:
+    - The current process is the grandchild (real daemon)
+    - stdio is redirected to log_file
+    - The original parent process has exited
+
+    The caller is responsible for writing the PID file AFTER this
+    function returns (so the PID file holds the daemon's PID, not
+    the intermediate parent's).
+    """
+    import sys
+
+    # First fork: parent exits, child continues
+    pid = os.fork()
+    if pid > 0:
+        # Parent: exit immediately so the user's terminal prompt returns
+        os._exit(0)
+
+    # Child: become session leader
+    os.setsid()
+
+    # Second fork: prevent reacquiring a controlling tty
+    pid = os.fork()
+    if pid > 0:
+        # Intermediate child: exit
+        os._exit(0)
+
+    # Grandchild: the real daemon
+    # Redirect stdio
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    out_fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(devnull, 0)  # stdin
+    os.dup2(out_fd, 1)   # stdout
+    os.dup2(out_fd, 2)   # stderr
+    os.close(devnull)
+    os.close(out_fd)

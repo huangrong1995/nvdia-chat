@@ -474,3 +474,69 @@ class TestServeCLI:
                 assert opt in captured.out, f"missing {opt} in help"
         finally:
             sys.argv = old_argv
+
+
+class TestDaemon:
+    def test_background_mode_creates_pid_file_and_listens(self, tmp_path, monkeypatch):
+        pid_file = tmp_path / "serve.pid"
+        log_file = tmp_path / "serve.log"
+        monkeypatch.setattr("serve.PID_FILE", pid_file)
+        monkeypatch.setattr("serve.LOG_FILE", log_file)
+
+        # Pick a free port
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+        s.close()
+
+        env = os.environ.copy()
+        env["NVIDIA_API_KEY"] = "test-key-for-daemon-test"
+        # The subprocess must honor these paths (env-var override of
+        # serve.PID_FILE / serve.LOG_FILE). monkeypatch.setattr only
+        # affects the test process, so we pass the paths through the
+        # environment as well.
+        env["NVIDIA_CHAT_PID_FILE"] = str(pid_file)
+        env["NVIDIA_CHAT_LOG_FILE"] = str(log_file)
+
+        proc = subprocess.Popen(
+            [sys.executable, "nvidia_chat.py", "serve", "--background",
+             "--port", str(free_port), "--host", "127.0.0.1"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd="/home/workspace/code/github/nvidia_chat",
+        )
+
+        try:
+            # Wait for PID file (up to 5s)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if pid_file.exists():
+                    break
+                time.sleep(0.1)
+            assert pid_file.exists(), "PID file should have been created"
+
+            # The daemon should be listening
+            deadline = time.time() + 5
+            listening = False
+            resp = None
+            while time.time() < deadline:
+                try:
+                    conn = HTTPConnection("127.0.0.1", free_port, timeout=1)
+                    conn.request("GET", "/health")
+                    resp = conn.getresponse()
+                    if resp.status == 200:
+                        listening = True
+                        break
+                except (ConnectionRefusedError, OSError):
+                    time.sleep(0.1)
+            assert listening, "daemon did not start listening"
+            body = json.loads(resp.read())
+            assert body["status"] == "ok"
+        finally:
+            # Clean up: send SIGTERM, then SIGKILL if needed
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
