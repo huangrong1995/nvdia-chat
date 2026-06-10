@@ -9,9 +9,12 @@ No new dependencies — uses only Python 3.10+ stdlib.
 """
 
 import json
+import hmac
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from api import NVIDIAAPI
 
 
 PID_FILE = Path.home() / ".nvidia_chat" / "serve.pid"
@@ -29,17 +32,27 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.request_count += 1
-        if self.path == "/":
-            self._status_page()
-        elif self.path == "/health":
-            self._health()
-        elif self.path == "/v1/models":
+        if self.path in ("/", "/health"):
+            # Public endpoints
+            if self.path == "/":
+                self._status_page()
+            else:
+                self._health()
+            return
+        # Gated paths
+        if not self._check_auth():
+            self._send_401()
+            return
+        if self.path == "/v1/models":
             self._proxy_models()
         else:
             self._send_error(404, "client_error", f"not found: {self.path}")
 
     def do_POST(self):
         self.server.request_count += 1
+        if not self._check_auth():
+            self._send_401()
+            return
         if self.path == "/v1/chat/completions":
             self._proxy_chat()
         elif self.path in ("/", "/health", "/v1/models"):
@@ -51,8 +64,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # ────────── placeholders (filled in by later tasks) ──────────
 
     def _check_auth(self) -> bool:
-        # Implemented in Task 3
-        return True
+        if self.server.localhost_only:
+            return True
+        # Non-loopback requires a configured API key AND a matching bearer
+        if not self.server.api_key:
+            return False  # misconfiguration: external bind without --api-key
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return False
+        return hmac.compare_digest(auth[7:], self.server.api_key)
 
     def _log_access(self, status: int, elapsed: float):
         # Wired up in Task 7 (PID lifecycle) when the access log is finalized.
@@ -77,8 +97,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _proxy_models(self):
-        # Implemented in Task 4
-        self._send_error(501, "not_implemented", "models proxy not yet implemented")
+        # Implemented in Task 4 (minimal version: forwards to NVIDIAAPI.get_models)
+        api = NVIDIAAPI()
+        result = api.get_models()
+        body = json.dumps(result).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _proxy_chat(self):
         # Implemented in Task 5
@@ -103,6 +130,15 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_401(self):
+        body = json.dumps({"error": {"type": "auth_error", "message": "invalid or missing API key"}}).encode()
+        self.send_response(401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("WWW-Authenticate", "Bearer")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
 
 class ServeServer(ThreadingHTTPServer):
     """ThreadingHTTPServer subclass that holds the API client + auth state."""
@@ -112,5 +148,4 @@ class ServeServer(ThreadingHTTPServer):
         self.api_key = api_key
         self.start_time = time.time()
         self.request_count = 0
-        # localhost_only is set on the handler via the host argument
-        # (checked in _check_auth in Task 3)
+        self.localhost_only = host in ("127.0.0.1", "::1", "localhost")

@@ -79,3 +79,66 @@ class TestHealth:
         # request_count is bumped on the server, not per-handler;
         # check via the server attribute
         assert srv.request_count == 3
+
+
+class TestAuth:
+    def test_localhost_no_auth_required(self, server):
+        # server fixture uses 127.0.0.1, no api_key → no auth needed
+        srv, port = server
+        resp = _get(port, "/health")
+        assert resp.status == 200
+
+    def test_external_no_api_key_refuses_all_traffic(self, monkeypatch):
+        # Server bound to 0.0.0.0 with no api_key → localhost_only = False
+        # → all external traffic returns 401
+        monkeypatch.setattr(NVIDIAAPI, "get_models", lambda self, **kw: {"object": "list", "data": []})
+        srv = ServeServer(host="0.0.0.0", port=0, api_key="")
+        # Manually flip localhost_only to False (simulating non-loopback bind)
+        srv.localhost_only = False
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            resp = _get(port, "/health")  # /health is unauth'd; use a gated path
+            # /health is intentionally not gated; use a path that IS gated
+            resp = _get(port, "/v1/models")
+            assert resp.status == 401
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+    def test_external_correct_api_key_allowed(self, monkeypatch):
+        monkeypatch.setattr(NVIDIAAPI, "get_models", lambda self, **kw: {"object": "list", "data": []})
+        srv = ServeServer(host="0.0.0.0", port=0, api_key="secret123")
+        srv.localhost_only = False
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            conn = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("GET", "/v1/models", headers={"Authorization": "Bearer secret123"})
+            resp = conn.getresponse()
+            assert resp.status == 200
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+
+    def test_external_wrong_api_key_rejected(self, monkeypatch):
+        monkeypatch.setattr(NVIDIAAPI, "get_models", lambda self, **kw: {"object": "list", "data": []})
+        srv = ServeServer(host="0.0.0.0", port=0, api_key="secret123")
+        srv.localhost_only = False
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            conn = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("GET", "/v1/models", headers={"Authorization": "Bearer wrong"})
+            resp = conn.getresponse()
+            assert resp.status == 401
+            assert resp.getheader("WWW-Authenticate") == "Bearer"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
