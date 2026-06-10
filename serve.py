@@ -97,10 +97,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _proxy_models(self):
-        # Implemented in Task 4 (minimal version: forwards to NVIDIAAPI.get_models)
-        api = NVIDIAAPI()
-        result = api.get_models()
-        body = json.dumps(result).encode()
+        try:
+            data = self.server.api.get_models()
+        except Exception as e:
+            self._send_error(502, "upstream_error", f"NVIDIA unreachable: {e}")
+            return
+        body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -145,6 +147,7 @@ class ServeServer(ThreadingHTTPServer):
 
     def __init__(self, host: str, port: int, api_key: str = ""):
         super().__init__((host, port), _ProxyHandler)
+        self.api = NVIDIAAPI(api_key=api_key) if api_key else NVIDIAAPI()
         self.api_key = api_key
         self.start_time = time.time()
         self.request_count = 0

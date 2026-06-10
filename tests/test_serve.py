@@ -142,3 +142,37 @@ class TestAuth:
             srv.shutdown()
             srv.server_close()
             thread.join(timeout=5)
+
+
+class TestModelsProxy:
+    def test_models_returns_nvidia_response_verbatim(self, monkeypatch):
+        sample = {
+            "object": "list",
+            "data": [
+                {"id": "qwen/qwen3-next-80b-a3b-instruct", "object": "model"},
+                {"id": "meta/llama-3.1-8b-instruct", "object": "model"},
+            ],
+        }
+        captured = {}
+
+        def fake_get_models(self, **kw):
+            captured["called"] = True
+            return sample
+
+        monkeypatch.setattr(NVIDIAAPI, "get_models", fake_get_models)
+
+        srv = ServeServer(host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            resp = _get(port, "/v1/models")
+            assert resp.status == 200
+            assert resp.getheader("Content-Type") == "application/json"
+            body = json.loads(resp.read())
+            assert body == sample
+            assert captured.get("called") is True
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
